@@ -230,6 +230,65 @@ class PrefsStore(context: Context) {
         sp.edit().putString(KEY_HISTORY, "[]").apply()
     }
 
+    // Custom User Playlists
+    fun getPlaylists(): List<com.mesflit.lyra.model.UserPlaylist> {
+        return try {
+            val arr = JSONArray(sp.getString(KEY_PLAYLISTS, "[]") ?: "[]")
+            val out = ArrayList<com.mesflit.lyra.model.UserPlaylist>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                val name = o.optString("name")
+                if (id.isBlank() || name.isBlank()) continue
+                val items = parseMediaList(o.optJSONArray("items")?.toString() ?: "[]")
+                out.add(com.mesflit.lyra.model.UserPlaylist(id, name, items))
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    @Synchronized
+    fun createPlaylist(name: String): com.mesflit.lyra.model.UserPlaylist {
+        val clean = name.trim().ifBlank { "Playlist" }
+        val pl = com.mesflit.lyra.model.UserPlaylist("pl_${System.currentTimeMillis()}", clean, emptyList())
+        val list = getPlaylists().toMutableList()
+        list.add(0, pl)
+        savePlaylists(list)
+        return pl
+    }
+
+    @Synchronized
+    fun deletePlaylist(playlistId: String) {
+        val list = getPlaylists().filterNot { it.id == playlistId }
+        savePlaylists(list)
+    }
+
+    @Synchronized
+    fun addItemToPlaylist(playlistId: String, item: MediaItem): Boolean {
+        val list = getPlaylists().toMutableList()
+        val idx = list.indexOfFirst { it.id == playlistId }
+        if (idx < 0) return false
+        val pl = list[idx]
+        if (pl.items.any { it.videoId == item.videoId }) return false
+        list[idx] = pl.copy(items = listOf(item) + pl.items)
+        savePlaylists(list)
+        return true
+    }
+
+    private fun savePlaylists(list: List<com.mesflit.lyra.model.UserPlaylist>) {
+        val arr = JSONArray()
+        for (pl in list) {
+            arr.put(JSONObject().apply {
+                put("id", pl.id)
+                put("name", pl.name)
+                put("items", JSONArray(serializeMediaList(pl.items)))
+            })
+        }
+        sp.edit().putString(KEY_PLAYLISTS, arr.toString()).apply()
+    }
+
     // Live Shield Statistics
     var adsBlockedCount: Long
         get() = sp.getLong(KEY_STAT_ADS, 0L)
@@ -369,6 +428,7 @@ class PrefsStore(context: Context) {
 
         private const val KEY_FAVORITES = "local_favorites"
         private const val KEY_HISTORY = "local_history"
+        private const val KEY_PLAYLISTS = "local_playlists"
 
         private const val KEY_STAT_ADS = "stat_ads_blocked"
         private const val KEY_STAT_TRACKERS = "stat_trackers_blocked"

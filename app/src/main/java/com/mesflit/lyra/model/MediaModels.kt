@@ -11,13 +11,21 @@ data class MediaItem(
     val isShort: Boolean = false
 )
 
+data class UserPlaylist(
+    val id: String,
+    val name: String,
+    val items: List<MediaItem> = emptyList()
+)
+
 data class StreamFormat(
     val url: String,
     val qualityLabel: String,
     val mimeType: String,
     val bitrate: Int = 0,
+    val height: Int = 0,
     val isAudioOnly: Boolean = false,
     val isHls: Boolean = false,
+    val hlsVariantM3u8: String? = null,
     val userAgent: String = ""
 )
 
@@ -39,7 +47,7 @@ data class ResolvedStreams(
         if (preferredQuality == "auto" && !hlsUrl.isNullOrBlank()) {
             return StreamFormat(
                 url = hlsUrl,
-                qualityLabel = "Auto (HLS)",
+                qualityLabel = "Auto",
                 mimeType = "application/x-mpegURL",
                 isAudioOnly = false,
                 isHls = true,
@@ -47,28 +55,28 @@ data class ResolvedStreams(
             )
         }
         val exact = videoFormats.firstOrNull {
-            it.qualityLabel.startsWith(preferredQuality, ignoreCase = true)
+            it.qualityLabel.equals(preferredQuality, ignoreCase = true) ||
+                it.qualityLabel.startsWith(preferredQuality, ignoreCase = true)
         }
         if (exact != null) return exact
         if (!hlsUrl.isNullOrBlank()) {
             return StreamFormat(
                 url = hlsUrl,
-                qualityLabel = "Auto (HLS)",
+                qualityLabel = "Auto",
                 mimeType = "application/x-mpegURL",
                 isAudioOnly = false,
                 isHls = true,
                 userAgent = userAgent
             )
         }
-        return videoFormats.maxByOrNull { it.bitrate }
+        return videoFormats.maxByOrNull { it.height * 1_000_000 + it.bitrate }
     }
 
     fun pickBestAudio(): StreamFormat? {
-        // Prefer pure-audio HLS playlist (works reliably without PO Token 403!)
         if (!hlsAudioUrl.isNullOrBlank()) {
             return StreamFormat(
                 url = hlsAudioUrl,
-                qualityLabel = "Audio (HLS AAC)",
+                qualityLabel = "AAC",
                 mimeType = "application/x-mpegURL",
                 bitrate = 128_000,
                 isAudioOnly = true,
@@ -76,15 +84,13 @@ data class ResolvedStreams(
                 userAgent = userAgent
             )
         }
-        // Fallback to direct M4A / AAC audio stream
         val directAudio = audioFormats.firstOrNull { it.mimeType.contains("audio/mp4", ignoreCase = true) }
             ?: audioFormats.maxByOrNull { it.bitrate }
         if (directAudio != null) return directAudio
-        // Ultimate fallback: master HLS played audio-only (no video surface attached)
         if (!hlsUrl.isNullOrBlank()) {
             return StreamFormat(
                 url = hlsUrl,
-                qualityLabel = "Audio (HLS)",
+                qualityLabel = "HLS",
                 mimeType = "application/x-mpegURL",
                 bitrate = 128_000,
                 isAudioOnly = true,

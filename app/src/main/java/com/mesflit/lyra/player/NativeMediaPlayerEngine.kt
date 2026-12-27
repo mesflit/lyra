@@ -356,6 +356,14 @@ object NativeMediaPlayerEngine {
         updateSnapshot(snapshot.copy(isLooping = loop), notifyService = false)
     }
 
+    private fun resolvePlaybackUrl(format: com.mesflit.lyra.model.StreamFormat): String {
+        val m3u8 = format.hlsVariantM3u8
+        if (!m3u8.isNullOrBlank()) {
+            LocalHlsServer.hostPlaylist(m3u8)?.let { return it }
+        }
+        return format.url
+    }
+
     fun setAudioOnly(audioOnly: Boolean) {
         prefs?.audioOnlyEnabled = audioOnly
         val item = snapshot.item ?: return
@@ -365,9 +373,9 @@ object NativeMediaPlayerEngine {
         if (format != null) {
             prepareMediaPlayer(
                 item = item,
-                streamUrl = format.url,
+                streamUrl = resolvePlaybackUrl(format),
                 userAgent = format.userAgent.ifBlank { streams.userAgent },
-                qualityLabel = if (audioOnly) "Audio (${format.qualityLabel})" else format.qualityLabel,
+                qualityLabel = if (audioOnly) "Audio" else format.qualityLabel,
                 audioOnly = audioOnly,
                 seekToMs = resumeMs,
                 gen = loadGeneration.get()
@@ -388,7 +396,7 @@ object NativeMediaPlayerEngine {
         val format = streams.pickBestVideo(quality) ?: return
         prepareMediaPlayer(
             item = item,
-            streamUrl = format.url,
+            streamUrl = resolvePlaybackUrl(format),
             userAgent = format.userAgent.ifBlank { streams.userAgent },
             qualityLabel = format.qualityLabel,
             audioOnly = false,
@@ -493,13 +501,14 @@ object NativeMediaPlayerEngine {
                     return@onSuccess
                 }
                 val effectiveAudioOnly = audioOnly || chosen.isAudioOnly
-                val qLabel = if (effectiveAudioOnly) "Audio • ${chosen.qualityLabel}" else chosen.qualityLabel
+                val qLabel = if (effectiveAudioOnly) "Audio" else chosen.qualityLabel
                 val effectiveUa = chosen.userAgent.ifBlank { streams.userAgent }
+                val effectiveUrl = resolvePlaybackUrl(chosen)
                 mainHandler.post {
                     if (loadGeneration.get() == gen) {
                         prepareMediaPlayer(
                             item = enrichedItem,
-                            streamUrl = chosen.url,
+                            streamUrl = effectiveUrl,
                             userAgent = effectiveUa,
                             qualityLabel = qLabel,
                             audioOnly = effectiveAudioOnly,

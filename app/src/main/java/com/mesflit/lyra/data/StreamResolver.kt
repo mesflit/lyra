@@ -9,12 +9,8 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * Multi-client native stream resolver updated for late-2026 YouTube InnerTube requirements:
- * - Fetches & caches fresh X-Goog-Visitor-Id (visitorData) from youtube.com/sw.js_data
- * - Sends exact X-YouTube-Client-Name & X-YouTube-Client-Version headers
- * - Uses IOS_PRODUCER (H.264 + AAC HLS, works without PO Token/JS solver) and VISIONOS (HLS) first,
- *   extracting both full Video+Audio HLS and pure-Audio AAC HLS playlists from the master .m3u8
- * - Returns ordered candidate streams so NativeMediaPlayerEngine can auto-failover if a stream 403s
+ * Multi-client native stream resolver with full per-resolution HLS variant synthesis
+ * (1080p, 720p, 480p, 360p, 240p, 144p) + pure-Audio AAC HLS extraction.
  */
 object StreamResolver {
 
@@ -27,6 +23,11 @@ object StreamResolver {
         val userAgent: String,
         val useAuth: Boolean,
         val clientJson: (visitorData: String) -> JSONObject
+    )
+
+    private data class ParsedHls(
+        val audioUri: String?,
+        val videoVariants: List<StreamFormat>
     )
 
     private val defaultFallbackInstances = listOf(
@@ -42,7 +43,6 @@ object StreamResolver {
     private var visitorFetchedAtMs: Long = 0L
 
     private val profiles: List<ClientProfile> = listOf(
-        // 1. IOS_PRODUCER (ID 92): H.264 (avc1) + AAC (mp4a) HLS only — 100% hardware-compatible with Android MediaPlayer, no PO token!
         ClientProfile(
             name = "IOS_PRODUCER",
             clientIdHeader = "92",
@@ -65,7 +65,6 @@ object StreamResolver {
                 }
             }
         ),
-        // 2. VISIONOS (ID 101): High-res HLS + separate AAC audio playlist, no PO token / no JS player needed!
         ClientProfile(
             name = "VISIONOS",
             clientIdHeader = "101",
@@ -88,7 +87,6 @@ object StreamResolver {
                 }
             }
         ),
-        // 3. IOS (ID 5): HLS + direct streams fallback
         ClientProfile(
             name = "IOS",
             clientIdHeader = "5",
@@ -111,7 +109,6 @@ object StreamResolver {
                 }
             }
         ),
-        // 4. ANDROID_VR (ID 28): Authenticated / muxed MP4 fallback
         ClientProfile(
             name = "ANDROID_VR",
             clientIdHeader = "28",
@@ -135,7 +132,6 @@ object StreamResolver {
                 }
             }
         ),
-        // 5. ANDROID_MUSIC (ID 21): Authenticated music fallback
         ClientProfile(
             name = "ANDROID_MUSIC",
             clientIdHeader = "21",
@@ -159,10 +155,6 @@ object StreamResolver {
         )
     )
 
-    /**
-     * Resolves playable stream candidates in priority order.
-     * Supports skipping previously failed sources so NativeMediaPlayerEngine can failover automatically.
-     */
     fun resolve(
         prefs: PrefsStore,
         videoId: String,
@@ -175,14 +167,10 @@ object StreamResolver {
         for (profile in profiles) {
             if (skipSources.contains(profile.name)) continue
             val resolved = tryInnerTubeProfile(prefs, videoId, profile, visitorData)
-            if (resolved.isSuccess) {
-                return resolved
-            } else {
-                lastError = resolved.exceptionOrNull()?.message ?: lastError
-            }
+            if (resolved.isSuccess) return resolved
+            lastError = resolved.exceptionOrNull()?.message ?: lastError
         }
 
-        // Fallback to user-configured or public Piped / Invidious instance
         val fallbacks = buildList {
             if (prefs.fallbackInstanceUrl.isNotBlank()) add(prefs.fallbackInstanceUrl.trimEnd('/'))
             addAll(defaultFallbackInstances)
@@ -191,9 +179,7 @@ object StreamResolver {
             val tag = "Fallback:$base"
             if (skipSources.contains(tag)) continue
             val resolved = tryFallbackInstance(base, videoId)
-            if (resolved != null) {
-                return Result.success(resolved)
-            }
+            if (resolved != null) return Result.success(resolved)
         }
 
         return Result.failure(IllegalStateException(lastError))
@@ -256,9 +242,7 @@ object StreamResolver {
             headers["User-Agent"] = profile.userAgent
             headers["X-YouTube-Client-Name"] = profile.clientIdHeader
             headers["X-YouTube-Client-Version"] = profile.clientVersion
-            if (visitorData.isNotBlank()) {
-                headers["X-Goog-Visitor-Id"] = visitorData
-            }
+            if (visitorData.isNotBlank()) headers["X-Goog-Visitor-Id"] = visitorData
 
             val resp = HttpClient.postJson(profile.endpoint, body, headers, timeoutMs = 9000)
             if (resp.code !in 200..299) {
@@ -266,8 +250,6 @@ object StreamResolver {
             }
 
             val root = JSONObject(resp.body)
-
-            // Count & discard any adPlacements / playerAds / adSlots
             val totalAds = (root.optJSONArray("adPlacements")?.length() ?: 0) +
                 (root.optJSONArray("playerAds")?.length() ?: 0) +
                 (root.optJSONArray("adSlots")?.length() ?: 0)
@@ -284,15 +266,15 @@ object StreamResolver {
             }
 
             val hlsUrl = streaming.optString("hlsManifestUrl").takeIf { it.startsWith("http") }
-            var hlsAudioUrl: String? = null
-
-            // Extract pure-audio AAC playlist URI directly from master HLS manifest for YouTube Music / Audio-Only mode!
-            if (hlsUrl != null) {
-                hlsAudioUrl = extractBestHlsAudioUri(hlsUrl, profile.userAgent)
-            }
-
             val videoFormats = ArrayList<StreamFormat>()
             val audioFormats = ArrayList<StreamFormat>()
+            var hlsAudioUrl: String? = null
+
+            if (hlsUrl != null) {
+                val parsed = parseMasterHls(hlsUrl, profile.userAgent)
+                hlsAudioUrl = parsed.audioUri
+                videoFormats.addAll(parsed.videoVariants)
+            }
 
             parseFormatArray(streaming.optJSONArray("formats"), videoFormats, audioFormats, isAdaptive = false, profile.userAgent)
             parseFormatArray(streaming.optJSONArray("adaptiveFormats"), videoFormats, audioFormats, isAdaptive = true, profile.userAgent)
@@ -313,6 +295,13 @@ object StreamResolver {
                 "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
             }
 
+            // Deduplicate video qualities by label, keeping highest bitrate per resolution (H.264 preferred)
+            val dedupedVideos = videoFormats
+                .groupBy { it.qualityLabel }
+                .values
+                .map { group -> group.maxBy { it.bitrate } }
+                .sortedByDescending { it.height * 10_000 + (it.bitrate / 1000) }
+
             Result.success(
                 ResolvedStreams(
                     videoId = videoId,
@@ -324,7 +313,7 @@ object StreamResolver {
                     hlsUrl = hlsUrl,
                     hlsAudioUrl = hlsAudioUrl,
                     userAgent = profile.userAgent,
-                    videoFormats = videoFormats.sortedByDescending { it.bitrate },
+                    videoFormats = dedupedVideos,
                     audioFormats = audioFormats.sortedByDescending { it.bitrate },
                     sourceName = profile.name
                 )
@@ -335,27 +324,90 @@ object StreamResolver {
     }
 
     /**
-     * Parses the HLS master playlist to locate the highest-quality AAC audio-only playlist URI
-     * (#EXT-X-MEDIA:...,TYPE=AUDIO,...,URI="https://...").
+     * Parses the HLS master .m3u8 into:
+     * 1) Pure-audio AAC playlist URI (for Music / Audio-Only mode)
+     * 2) Individual single-resolution synthesized master .m3u8 playlists (1080p, 720p, 480p, 360p, 240p, 144p)
+     *    preserving the audio group lines so MediaPlayer plays exact chosen quality WITH synced audio!
      */
-    private fun extractBestHlsAudioUri(masterHlsUrl: String, userAgent: String): String? {
+    private fun parseMasterHls(masterHlsUrl: String, userAgent: String): ParsedHls {
         return try {
             val resp = HttpClient.get(masterHlsUrl, mapOf("User-Agent" to userAgent), timeoutMs = 6000)
-            if (resp.code != 200) return null
+            if (resp.code != 200) return ParsedHls(null, emptyList())
+
+            val lines = resp.body.lines()
+            val mediaHeaderLines = ArrayList<String>()
             val uriRegex = Regex("""URI="([^"]+)"""")
-            var bestAudio: String? = null
-            for (line in resp.body.lineSequence()) {
-                if (line.startsWith("#EXT-X-MEDIA") && line.contains("TYPE=AUDIO")) {
-                    val uri = uriRegex.find(line)?.groupValues?.getOrNull(1)
-                    if (!uri.isNullOrBlank() && uri.startsWith("http")) {
-                        // Prefer mp4a.40.2 (AAC-LC 128kbps) / last listed higher-bitrate audio track
-                        bestAudio = uri
+            val resRegex = Regex("""RESOLUTION=(\d+)x(\d+)""")
+            val bwRegex = Regex("""BANDWIDTH=(\d+)""")
+            val fpsRegex = Regex("""FRAME-RATE=([\d.]+)""")
+            val codecsRegex = Regex("""CODECS="([^"]+)"""")
+
+            var bestAudioUri: String? = null
+            for (line in lines) {
+                if (line.startsWith("#EXT-X-MEDIA")) {
+                    mediaHeaderLines.add(line)
+                    if (line.contains("TYPE=AUDIO")) {
+                        val u = uriRegex.find(line)?.groupValues?.getOrNull(1)
+                        if (!u.isNullOrBlank() && u.startsWith("http")) {
+                            bestAudioUri = u
+                        }
                     }
                 }
             }
-            bestAudio
+
+            val bestByLabel = LinkedHashMap<String, StreamFormat>()
+            var i = 0
+            while (i < lines.size) {
+                val line = lines[i].trim()
+                if (line.startsWith("#EXT-X-STREAM-INF:")) {
+                    val nextUrl = lines.getOrNull(i + 1)?.trim().orEmpty()
+                    if (nextUrl.startsWith("http")) {
+                        val codecs = codecsRegex.find(line)?.groupValues?.getOrNull(1).orEmpty()
+                        // Prefer universally supported H.264 (avc1) variants; skip VP9 if avc1 exists
+                        val isAvc = codecs.contains("avc1", ignoreCase = true) || codecs.isBlank()
+                        val resMatch = resRegex.find(line)
+                        val w = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                        val h = resMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+                        // For vertical Shorts (w < h), standard quality label is the smaller dimension (e.g. 720x1280 -> 720p)
+                        val qualityP = if (w > 0 && h > 0) minOf(w, h) else h
+                        val fps = fpsRegex.find(line)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.toInt() ?: 30
+                        val bw = bwRegex.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                        if (qualityP >= 144) {
+                            val label = if (fps >= 50) "${qualityP}p60" else "${qualityP}p"
+                            val synthesized = buildString {
+                                append("#EXTM3U\n")
+                                append("#EXT-X-INDEPENDENT-SEGMENTS\n")
+                                for (m in mediaHeaderLines) {
+                                    append(m).append("\n")
+                                }
+                                append(line).append("\n")
+                                append(nextUrl).append("\n")
+                            }
+                            val score = (if (isAvc) 100_000_000 else 0) + bw
+                            val existing = bestByLabel[label]
+                            if (existing == null || score > existing.bitrate) {
+                                bestByLabel[label] = StreamFormat(
+                                    url = masterHlsUrl,
+                                    qualityLabel = label,
+                                    mimeType = "application/x-mpegURL",
+                                    bitrate = score,
+                                    height = qualityP,
+                                    isAudioOnly = false,
+                                    isHls = true,
+                                    hlsVariantM3u8 = synthesized,
+                                    userAgent = userAgent
+                                )
+                            }
+                        }
+                        i += 2
+                        continue
+                    }
+                }
+                i++
+            }
+            ParsedHls(bestAudioUri, bestByLabel.values.toList())
         } catch (_: Throwable) {
-            null
+            ParsedHls(null, emptyList())
         }
     }
 
@@ -373,6 +425,7 @@ object StreamResolver {
             if (!url.startsWith("http")) continue
             val mime = f.optString("mimeType")
             val bitrate = f.optInt("bitrate", 0)
+            val height = f.optInt("height", 0)
             val quality = f.optString("qualityLabel").ifBlank { f.optString("audioQuality", "Audio") }
 
             if (mime.startsWith("audio/")) {
@@ -393,6 +446,7 @@ object StreamResolver {
                         qualityLabel = quality.ifBlank { "360p" },
                         mimeType = mime,
                         bitrate = bitrate,
+                        height = height,
                         isAudioOnly = false,
                         userAgent = userAgent
                     )
@@ -416,9 +470,9 @@ object StreamResolver {
                         val s = vArr.optJSONObject(i) ?: continue
                         val u = s.optString("url")
                         if (u.startsWith("http") && !s.optBoolean("videoOnly", true)) {
-                            videos.add(
-                                StreamFormat(u, s.optString("quality", "360p"), s.optString("mimeType", "video/mp4"), s.optInt("bitrate", 0), false, false, ua)
-                            )
+                            val q = s.optString("quality", "360p")
+                            val h = q.filter { it.isDigit() }.toIntOrNull() ?: 360
+                            videos.add(StreamFormat(u, q, s.optString("mimeType", "video/mp4"), s.optInt("bitrate", 0), h, false, false, null, ua))
                         }
                     }
                 }
@@ -428,9 +482,7 @@ object StreamResolver {
                         val s = aArr.optJSONObject(i) ?: continue
                         val u = s.optString("url")
                         if (u.startsWith("http")) {
-                            audios.add(
-                                StreamFormat(u, s.optString("quality", "Audio"), s.optString("mimeType", "audio/mp4"), s.optInt("bitrate", 0), true, false, ua)
-                            )
+                            audios.add(StreamFormat(u, s.optString("quality", "Audio"), s.optString("mimeType", "audio/mp4"), s.optInt("bitrate", 0), 0, true, false, null, ua))
                         }
                     }
                 }
@@ -444,58 +496,7 @@ object StreamResolver {
                         thumbnailUrl = obj.optString("thumbnailUrl", "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"),
                         hlsUrl = hls,
                         userAgent = ua,
-                        videoFormats = videos.sortedByDescending { it.bitrate },
-                        audioFormats = audios.sortedByDescending { it.bitrate },
-                        sourceName = "Fallback:$baseUrl"
-                    )
-                }
-            }
-        } catch (_: Throwable) {
-        }
-
-        try {
-            val resp = HttpClient.get("$baseUrl/api/v1/videos/$videoId", mapOf("User-Agent" to ua), timeoutMs = 7000)
-            if (resp.code == 200 && resp.body.startsWith("{")) {
-                val obj = JSONObject(resp.body)
-                val hls = obj.optString("hlsUrl").takeIf { it.startsWith("http") }
-                val videos = ArrayList<StreamFormat>()
-                val audios = ArrayList<StreamFormat>()
-                val fmts = obj.optJSONArray("formatStreams")
-                if (fmts != null) {
-                    for (i in 0 until fmts.length()) {
-                        val s = fmts.optJSONObject(i) ?: continue
-                        val u = s.optString("url")
-                        if (u.startsWith("http")) {
-                            videos.add(
-                                StreamFormat(u, s.optString("qualityLabel", "360p"), s.optString("type", "video/mp4"), s.optString("bitrate").toIntOrNull() ?: 0, false, false, ua)
-                            )
-                        }
-                    }
-                }
-                val afmts = obj.optJSONArray("adaptiveFormats")
-                if (afmts != null) {
-                    for (i in 0 until afmts.length()) {
-                        val s = afmts.optJSONObject(i) ?: continue
-                        val u = s.optString("url")
-                        val type = s.optString("type")
-                        if (u.startsWith("http") && type.startsWith("audio/")) {
-                            audios.add(
-                                StreamFormat(u, "Audio", type, s.optString("bitrate").toIntOrNull() ?: 0, true, false, ua)
-                            )
-                        }
-                    }
-                }
-                if (hls != null || videos.isNotEmpty() || audios.isNotEmpty()) {
-                    return ResolvedStreams(
-                        videoId = videoId,
-                        title = obj.optString("title"),
-                        author = obj.optString("author"),
-                        description = obj.optString("description"),
-                        durationSec = obj.optLong("lengthSeconds", 0L),
-                        thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
-                        hlsUrl = hls,
-                        userAgent = ua,
-                        videoFormats = videos.sortedByDescending { it.bitrate },
+                        videoFormats = videos.sortedByDescending { it.height },
                         audioFormats = audios.sortedByDescending { it.bitrate },
                         sourceName = "Fallback:$baseUrl"
                     )

@@ -9,6 +9,9 @@
     <string name="shortcut_music_long">YouTube Music Aç</string>
 
     <string name="search_hint">YouTube, Music ara veya bağlantı yapıştır…</string>
+    <string name="tab_shorts">Shorts</string>
+    <string name="shorts_open_full">Tam Oynatıcı</string>
+    <string name="chip_all">Tümü</string>
     <string name="chip_home">Ana Sayfa</string>
     <string name="chip_music">Müzik</string>
     <string name="chip_tech">Teknoloji</string>
@@ -19,6 +22,26 @@
     <string name="chip_favorites">Favoriler</string>
     <string name="chip_history">Geçmiş</string>
     <string name="chip_subscriptions">Abonelikler</string>
+    <string name="mood_energize">Enerjik</string>
+    <string name="mood_focus">Odaklanma</string>
+    <string name="mood_relax">Rahatlama</string>
+    <string name="mood_workout">Antrenman</string>
+    <string name="music_featured_picks">Öne Çıkanlar</string>
+    <string name="music_quick_picks">Hızlı Seçimler</string>
+    <string name="player_mode_song">Şarkı</string>
+    <string name="player_mode_video">Video</string>
+    <string name="quality_label">Kalite</string>
+    <string name="sec_playlists">Oynatma Listeleri</string>
+    <string name="action_new_playlist">Yeni Liste</string>
+    <string name="action_add_to_playlist">Listeye Ekle</string>
+    <string name="action_delete">Sil</string>
+    <string name="playlist_name_hint">Oynatma listesi adı</string>
+    <string name="toast_added_to_playlist">%1$s listesine eklendi</string>
+    <string name="items_count">öğe</string>
+    <string name="library_signin_prompt">Abonelik ve beğenilenleri görmek için giriş yapın</string>
+    <string name="library_liked_videos">Beğenilen Videolar</string>
+    <string name="library_liked_music">Beğenilen Müzikler</string>
+    <string name="loading_text">Yükleniyor…</string>
 
     <string name="empty_feed">Henüz içerik yok. Bir kategori seçin veya arama yapın.</string>
     <string name="empty_search">Sonuç bulunamadı.</string>

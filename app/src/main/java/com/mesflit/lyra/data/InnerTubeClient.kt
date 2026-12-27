@@ -52,6 +52,97 @@ object InnerTubeClient {
         return browseYouTube(prefs, "FEsubscriptions")
     }
 
+    fun fetchLikedVideos(prefs: PrefsStore): List<MediaItem> {
+        if (!prefs.getAccountProfile().signedIn) return emptyList()
+        return browseYouTube(prefs, "VLLL")
+    }
+
+    fun fetchLikedMusic(prefs: PrefsStore): List<MediaItem> {
+        if (!prefs.getAccountProfile().signedIn) return emptyList()
+        return browseMusic(prefs, "VLLM")
+    }
+
+    fun fetchShorts(prefs: PrefsStore): List<MediaItem> {
+        return try {
+            val lang = Locale.getDefault().language
+            val query = if (lang == "tr") "#shorts popüler" else "#shorts trending"
+            val body = JSONObject().apply {
+                put("context", webContext())
+                put("query", query)
+                put("params", "EgIYAQ%3D%3D")
+            }.toString()
+            val headers = GoogleAuthManager.buildAuthHeaders(prefs, YT_ORIGIN).apply {
+                put("User-Agent", USER_AGENT)
+            }
+            val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/search?prettyPrint=false", body, headers)
+            if (resp.code !in 200..299) return emptyList()
+            parseShortsItems(resp.body)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun parseShortsItems(jsonStr: String): List<MediaItem> {
+        val out = ArrayList<MediaItem>()
+        val seen = HashSet<String>()
+
+        fun walk(node: Any?, depth: Int) {
+            if (node == null || depth > 24) return
+            when (node) {
+                is JSONObject -> {
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        if (k == "shortsLockupViewModel") {
+                            val s = node.optJSONObject(k) ?: continue
+                            val vid = s.optJSONObject("onTap")
+                                ?.optJSONObject("innertubeCommand")
+                                ?.optJSONObject("reelWatchEndpoint")
+                                ?.optString("videoId").orEmpty()
+                                .ifBlank {
+                                    s.optString("entityId").removePrefix("shorts-shelf-item-")
+                                }
+                            if (vid.length >= 8 && seen.add(vid)) {
+                                val overlay = s.optJSONObject("overlayMetadata")
+                                val title = overlay?.optJSONObject("primaryText")?.optString("content").orEmpty()
+                                    .ifBlank { s.optString("accessibilityText").substringBefore(",") }
+                                val sub = overlay?.optJSONObject("secondaryText")?.optString("content").orEmpty()
+                                val thumb = pickThumb(
+                                    s.optJSONObject("thumbnailViewModel")
+                                        ?.optJSONObject("image")
+                                        ?.optJSONArray("sources")
+                                ).ifBlank { "https://i.ytimg.com/vi/$vid/oar2.jpg" }
+                                out.add(
+                                    MediaItem(
+                                        videoId = vid,
+                                        title = title.ifBlank { "Short" },
+                                        author = "Shorts",
+                                        subtitle = sub,
+                                        durationText = "SHORTS",
+                                        thumbnailUrl = thumb,
+                                        isMusic = false,
+                                        isShort = true
+                                    )
+                                )
+                            }
+                        } else {
+                            walk(node.opt(k), depth + 1)
+                        }
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) walk(node.opt(i), depth + 1)
+                }
+            }
+        }
+
+        try {
+            walk(JSONObject(jsonStr), 0)
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
     fun fetchMusicHome(prefs: PrefsStore): List<MediaItem> {
         val items = ArrayList<MediaItem>()
         val seen = HashSet<String>()
