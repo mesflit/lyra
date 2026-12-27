@@ -373,6 +373,7 @@ object StreamResolver {
             val details = root.optJSONObject("videoDetails")
             val title = details?.optString("title").orEmpty()
             val author = details?.optString("author").orEmpty()
+            val channelId = details?.optString("channelId").orEmpty()
             val desc = details?.optString("shortDescription").orEmpty()
             val durationSec = details?.optString("lengthSeconds")?.toLongOrNull() ?: 0L
             val thumbs = details?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
@@ -381,6 +382,10 @@ object StreamResolver {
             } else {
                 "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
             }
+
+            val tracking = root.optJSONObject("playbackTracking")
+            val pbTrackUrl = tracking?.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl").orEmpty()
+            val wtTrackUrl = tracking?.optJSONObject("videostatsWatchtimeUrl")?.optString("baseUrl").orEmpty()
 
             // Deduplicate video qualities by label, keeping highest bitrate per resolution (H.264 preferred)
             val dedupedVideos = videoFormats
@@ -394,6 +399,7 @@ object StreamResolver {
                     videoId = videoId,
                     title = title,
                     author = author,
+                    channelId = channelId,
                     description = desc,
                     durationSec = durationSec,
                     thumbnailUrl = thumb.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
@@ -402,7 +408,9 @@ object StreamResolver {
                     userAgent = profile.userAgent,
                     videoFormats = dedupedVideos,
                     audioFormats = audioFormats.sortedByDescending { it.bitrate },
-                    sourceName = profile.name
+                    sourceName = profile.name,
+                    playbackTrackingUrl = pbTrackUrl,
+                    watchtimeTrackingUrl = wtTrackUrl
                 )
             )
         } catch (t: Throwable) {

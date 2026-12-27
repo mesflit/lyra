@@ -116,6 +116,17 @@ class SettingsActivity : BaseActivity() {
                 subtitle = getString(R.string.pref_ryd_desc),
                 checked = prefs.returnDislikeEnabled
             ) { prefs.returnDislikeEnabled = it })
+            addView(makeDivider())
+            addView(makeSwitchRow(
+                title = getString(R.string.pref_resume_playback),
+                subtitle = getString(R.string.pref_resume_playback_desc),
+                checked = prefs.resumePlaybackEnabled
+            ) { prefs.resumePlaybackEnabled = it })
+            addView(makeDivider())
+            addView(makeActionRow(
+                title = getString(R.string.pref_equalizer),
+                value = eqPresetLabel(prefs.eqPreset)
+            ) { showEqPicker() })
         })
 
         // SponsorBlock
@@ -177,6 +188,12 @@ class SettingsActivity : BaseActivity() {
             ) {
                 startActivity(Intent(this@SettingsActivity, AccountActivity::class.java))
             })
+            addView(makeDivider())
+            addView(makeSwitchRow(
+                title = getString(R.string.pref_sync_history),
+                subtitle = getString(R.string.pref_sync_history_desc),
+                checked = prefs.syncWatchHistoryEnabled
+            ) { prefs.syncWatchHistoryEnabled = it })
             addView(makeDivider())
             addView(makeActionRow(getString(R.string.pref_clear_history), "") {
                 prefs.clearHistory()
@@ -317,9 +334,39 @@ class SettingsActivity : BaseActivity() {
         }
     }
 
+    private fun showEqPicker() {
+        val codes = arrayOf(
+            com.mesflit.lyra.player.AudioFxController.PRESET_FLAT,
+            com.mesflit.lyra.player.AudioFxController.PRESET_BASS,
+            com.mesflit.lyra.player.AudioFxController.PRESET_POP,
+            com.mesflit.lyra.player.AudioFxController.PRESET_ROCK,
+            com.mesflit.lyra.player.AudioFxController.PRESET_VOCAL,
+            com.mesflit.lyra.player.AudioFxController.PRESET_NIGHT
+        )
+        val labels = codes.map { eqPresetLabel(it) }.toTypedArray()
+        val idx = codes.indexOf(prefs.eqPreset).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.pref_equalizer)
+            .setSingleChoiceItems(labels, idx) { dlg, which ->
+                com.mesflit.lyra.player.NativeMediaPlayerEngine.setEqPreset(codes[which])
+                dlg.dismiss()
+                populateSettings()
+            }
+            .show()
+    }
+
+    private fun eqPresetLabel(code: String): String = when (code) {
+        com.mesflit.lyra.player.AudioFxController.PRESET_BASS -> getString(R.string.eq_bass)
+        com.mesflit.lyra.player.AudioFxController.PRESET_POP -> getString(R.string.eq_pop)
+        com.mesflit.lyra.player.AudioFxController.PRESET_ROCK -> getString(R.string.eq_rock)
+        com.mesflit.lyra.player.AudioFxController.PRESET_VOCAL -> getString(R.string.eq_vocal)
+        com.mesflit.lyra.player.AudioFxController.PRESET_NIGHT -> getString(R.string.eq_night)
+        else -> getString(R.string.eq_flat)
+    }
+
     private fun showQualityPicker() {
-        val codes = arrayOf("auto", "720p", "480p", "360p")
-        val labels = arrayOf("Auto (HLS / Best)", "720p", "480p", "360p")
+        val codes = arrayOf("auto", "1080p", "720p", "480p", "360p")
+        val labels = arrayOf("Auto (HLS / Best)", "1080p", "720p", "480p", "360p")
         val idx = codes.indexOf(prefs.preferredQuality).coerceAtLeast(0)
         AlertDialog.Builder(this)
             .setTitle(R.string.pref_quality)

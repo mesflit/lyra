@@ -58,10 +58,18 @@ data class StreamFormat(
     val userAgent: String = ""
 )
 
+data class CommentItem(
+    val author: String,
+    val text: String,
+    val likes: String = "",
+    val publishedTime: String = ""
+)
+
 data class ResolvedStreams(
     val videoId: String,
     val title: String,
     val author: String,
+    val channelId: String = "",
     val description: String = "",
     val durationSec: Long = 0L,
     val thumbnailUrl: String = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
@@ -70,7 +78,9 @@ data class ResolvedStreams(
     val userAgent: String = "",
     val videoFormats: List<StreamFormat> = emptyList(),
     val audioFormats: List<StreamFormat> = emptyList(),
-    val sourceName: String = ""
+    val sourceName: String = "",
+    val playbackTrackingUrl: String = "",
+    val watchtimeTrackingUrl: String = ""
 ) {
     fun pickBestVideo(preferredQuality: String): StreamFormat? {
         if (preferredQuality == "auto" && !hlsUrl.isNullOrBlank()) {

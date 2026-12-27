@@ -37,13 +37,17 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.media.AudioManager
 import android.widget.TextView
 import android.widget.Toast
 import com.mesflit.lyra.R
 import com.mesflit.lyra.data.DislikeClient
 import com.mesflit.lyra.data.ImageLoader
+import com.mesflit.lyra.data.InnerTubeClient
+import com.mesflit.lyra.model.CommentItem
 import com.mesflit.lyra.model.MediaItem
 import com.mesflit.lyra.model.PlayerSnapshot
+import com.mesflit.lyra.player.AudioFxController
 import com.mesflit.lyra.player.NativeMediaPlayerEngine
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -51,11 +55,11 @@ import java.util.concurrent.Executors
 /**
  * Dual-personality Native Player:
  * - YouTube Video mode: 16:9 SurfaceView with auto-hide overlay, YouTube Crimson (#FF0033) SeekBar,
- *   real HLS resolution picker (1080p/720p/480p/360p/240p/144p), double-tap seek, PiP, fullscreen,
- *   clean channel row, RYD likes/dislikes, Save to Playlist, and Up Next.
+ *   real HLS resolution picker (1080p/720p/480p/360p/240p/144p), double-tap seek, swipe Brightness/Volume,
+ *   PiP, fullscreen, clean channel row + Subscribe, RYD likes/dislikes, Description & Comments, EQ, Up Next.
  * - YouTube Music / Song mode: Clean unobstructed rounded square Album Art (zero overlapping buttons!),
- *   Title/Artist/Heart/Playlist row underneath, crisp White SeekBar with split timestamps, dedicated
- *   bottom Transport Bar (Loop, Prev, 64dp White Play Circle, Next, Sleep), and Endless Radio queue.
+ *   Title/Artist/Heart row underneath, crisp White SeekBar with split timestamps, dedicated
+ *   bottom Transport Bar (Loop, Prev, 64dp White Play Circle, Next, Sleep), expandable Lyrics, EQ, Radio queue.
  */
 class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayerEngine.Listener {
 
@@ -102,21 +106,38 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
     private lateinit var videoTitleView: TextView
     private lateinit var channelAvatar: TextView
     private lateinit var videoAuthorView: TextView
+    private lateinit var subscribeBtn: TextView
     private lateinit var votesView: TextView
     private lateinit var videoFavBtn: ImageButton
 
-    // Shared Action Pills & Up Next Queue
+    // Shared Action Pills & Expandable Info Panels (Lyrics / Description / Comments) & Up Next Queue
     private lateinit var speedPill: TextView
+    private lateinit var eqPill: TextView
     private lateinit var loopPill: TextView
     private lateinit var sleepPill: TextView
     private lateinit var qualityActionPill: TextView
+    private lateinit var lyricsTogglePill: TextView
+    private lateinit var descTogglePill: TextView
+    private lateinit var commentsTogglePill: TextView
+    private lateinit var infoPanelCard: LinearLayout
     private lateinit var queueContainer: LinearLayout
 
     private var isFullscreen = false
     private var isSeeking = false
     private var lastRydVideoId = ""
     private var lastLoadedArtUrl = ""
+    private var isChannelSubscribed = false
+    private var activeInfoPanel: String = "" // "", "lyrics", "desc", "comments"
+    private var cachedLyricsVideoId = ""
+    private var cachedLyricsText = ""
+    private var cachedCommentsVideoId = ""
+    private var cachedComments: List<CommentItem> = emptyList()
     private var pipReceiverRegistered = false
+
+    private var swipeStartY = 0f
+    private var swipeStartX = 0f
+    private var swipeMode = 0 // 0=none, 1=brightness, 2=volume
+    private var swipeStartVal = 0f
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
@@ -305,6 +326,54 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         })
         stageContainer.setOnTouchListener { _, event ->
             gestureDetector.onTouchEvent(event)
+            val w = stageContainer.width.coerceAtLeast(1)
+            val h = stageContainer.height.coerceAtLeast(1)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    swipeStartX = event.x
+                    swipeStartY = event.y
+                    swipeMode = 0
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = swipeStartY - event.y
+                    val dx = kotlin.math.abs(event.x - swipeStartX)
+                    if (swipeMode == 0 && kotlin.math.abs(dy) > dp(22) && kotlin.math.abs(dy) > dx * 1.4f) {
+                        if (swipeStartX < w * 0.5f) {
+                            swipeMode = 1
+                            val cur = window.attributes.screenBrightness
+                            swipeStartVal = if (cur < 0f) 0.5f else cur
+                        } else {
+                            swipeMode = 2
+                            val am = getSystemService(AUDIO_SERVICE) as? AudioManager
+                            val maxV = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                            val curV = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 7
+                            swipeStartVal = curV.toFloat() / maxV.toFloat()
+                        }
+                        swipeStartY = event.y
+                    }
+                    if (swipeMode == 1) {
+                        val delta = (swipeStartY - event.y) / (h * 0.75f)
+                        val next = (swipeStartVal + delta).coerceIn(0.05f, 1.0f)
+                        val lp = window.attributes
+                        lp.screenBrightness = next
+                        window.attributes = lp
+                        showToastPill("${getString(R.string.gesture_brightness)}: ${(next * 100).toInt()}%")
+                    } else if (swipeMode == 2) {
+                        val am = getSystemService(AUDIO_SERVICE) as? AudioManager
+                        if (am != null) {
+                            val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                            val delta = (swipeStartY - event.y) / (h * 0.75f)
+                            val nextFrac = (swipeStartVal + delta).coerceIn(0f, 1f)
+                            val target = (nextFrac * maxV).toInt().coerceIn(0, maxV)
+                            am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                            showToastPill("${getString(R.string.gesture_volume)}: ${(nextFrac * 100).toInt()}%")
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    swipeMode = 0
+                }
+            }
             true
         }
 
@@ -474,6 +543,9 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         speedPill = makeControlPill("1.0x") { showSpeedPicker() }
         actionsRow.addView(speedPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
 
+        eqPill = makeControlPill("EQ") { showEqPicker() }
+        actionsRow.addView(eqPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
+
         loopPill = makeControlPill(getString(R.string.quick_loop)) {
             val next = !NativeMediaPlayerEngine.snapshot.isLooping
             NativeMediaPlayerEngine.setLooping(next)
@@ -483,6 +555,23 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
 
         sleepPill = makeControlPill(getString(R.string.quick_sleep_timer)) { showSleepPicker() }
         actionsRow.addView(sleepPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
+
+        actionsRow.addView(
+            makeControlPill(getString(R.string.action_watch_later)) {
+                val item = NativeMediaPlayerEngine.snapshot.item ?: return@makeControlPill
+                if (!prefs.getAccountProfile().signedIn) {
+                    Toast.makeText(this, R.string.toast_signin_required, Toast.LENGTH_SHORT).show()
+                } else {
+                    ioExecutor.execute {
+                        val ok = InnerTubeClient.addToWatchLater(prefs, item.videoId)
+                        mainHandler.post {
+                            showToastPill(getString(if (ok) R.string.toast_added_watch_later else R.string.empty_feed))
+                        }
+                    }
+                }
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) }
+        )
 
         actionsRow.addView(
             makeIconButton(
@@ -519,6 +608,31 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         )
         pillsScroll.addView(actionsRow)
         detailsCol.addView(pillsScroll)
+
+        // ---- C2. Lyrics / Description / Comments Quick Tabs ----
+        val infoTabsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        lyricsTogglePill = makeControlPill(getString(R.string.sec_lyrics)) { toggleInfoPanel("lyrics") }
+        descTogglePill = makeControlPill(getString(R.string.sec_description)) { toggleInfoPanel("desc") }
+        commentsTogglePill = makeControlPill(getString(R.string.sec_comments)) { toggleInfoPanel("comments") }
+        infoTabsRow.addView(lyricsTogglePill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply { marginEnd = dp(8) })
+        infoTabsRow.addView(descTogglePill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply { marginEnd = dp(8) })
+        infoTabsRow.addView(commentsTogglePill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)))
+        detailsCol.addView(infoTabsRow)
+
+        infoPanelCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = UiDrawables.card(palette.surface, palette.border, dpF(12f), dp(1))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        detailsCol.addView(infoPanelCard)
 
         // ---- D. Up Next / Radio Queue ----
         detailsCol.addView(makeSectionLabel(getString(R.string.sec_up_next)))
@@ -751,6 +865,19 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         }
         channelRow.addView(videoAuthorView)
 
+        subscribeBtn = TextView(this).apply {
+            text = getString(R.string.action_subscribe)
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(8)
+            }
+            setOnClickListener { toggleSubscribeChannel() }
+        }
+        updateSubscribeButton()
+        channelRow.addView(subscribeBtn)
+
         votesView = TextView(this).apply {
             textSize = 12f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -780,6 +907,43 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         return header
     }
 
+    private fun toggleSubscribeChannel() {
+        val chId = NativeMediaPlayerEngine.resolvedStreams?.channelId.orEmpty()
+        if (!prefs.getAccountProfile().signedIn) {
+            Toast.makeText(this, R.string.toast_signin_required, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (chId.isBlank()) return
+        val nextSub = !isChannelSubscribed
+        isChannelSubscribed = nextSub
+        updateSubscribeButton()
+        ioExecutor.execute {
+            val ok = InnerTubeClient.setChannelSubscription(prefs, chId, nextSub)
+            mainHandler.post {
+                if (!ok) {
+                    isChannelSubscribed = !nextSub
+                    updateSubscribeButton()
+                } else {
+                    showToastPill(getString(if (nextSub) R.string.action_subscribed else R.string.action_subscribe))
+                }
+            }
+        }
+    }
+
+    private fun updateSubscribeButton() {
+        if (!::subscribeBtn.isInitialized) return
+        subscribeBtn.text = getString(if (isChannelSubscribed) R.string.action_subscribed else R.string.action_subscribe)
+        if (isChannelSubscribed) {
+            subscribeBtn.setTextColor(palette.textSecondary)
+            subscribeBtn.background = UiDrawables.clickableCard(palette.surfaceElevated, palette.border, palette.ripple, dpF(16f), dp(1))
+        } else {
+            val bg = if (palette.isDark) Color.WHITE else Color.parseColor("#111827")
+            val fg = if (palette.isDark) Color.BLACK else Color.WHITE
+            subscribeBtn.setTextColor(fg)
+            subscribeBtn.background = UiDrawables.clickableCard(bg, Color.TRANSPARENT, palette.ripple, dpF(16f), 0)
+        }
+    }
+
     private fun createSeekListener(): SeekBar.OnSeekBarChangeListener {
         return object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -802,9 +966,16 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
     }
 
     private fun toggleFavoriteCurrent() {
-        val item = NativeMediaPlayerEngine.snapshot.item ?: return
+        val snap = NativeMediaPlayerEngine.snapshot
+        val item = snap.item ?: return
         val added = prefs.toggleFavorite(item)
         updateFavoriteButtons(item.videoId)
+        if (prefs.getAccountProfile().signedIn) {
+            val isMus = item.isMusic || snap.isAudioOnly
+            ioExecutor.execute {
+                InnerTubeClient.setVideoLike(prefs, item.videoId, added, isMus)
+            }
+        }
         Toast.makeText(this, if (added) R.string.toast_fav_added else R.string.toast_fav_removed, Toast.LENGTH_SHORT).show()
     }
 
@@ -988,20 +1159,178 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
 
         if (item != null) {
             updateFavoriteButtons(item.videoId)
-            if (prefs.returnDislikeEnabled && item.videoId != lastRydVideoId) {
+            if (item.videoId != lastRydVideoId) {
                 lastRydVideoId = item.videoId
+                isChannelSubscribed = false
+                updateSubscribeButton()
+                if (activeInfoPanel.isNotEmpty()) {
+                    activeInfoPanel = ""
+                    infoPanelCard.visibility = View.GONE
+                    updateInfoTabColors()
+                }
                 votesView.visibility = View.GONE
-                ioExecutor.execute {
-                    val votes = DislikeClient.fetchVotes(item.videoId)
-                    mainHandler.post {
-                        if (votes != null && NativeMediaPlayerEngine.snapshot.item?.videoId == item.videoId) {
-                            votesView.text = if (votes.likes.isNotBlank()) "👍 ${votes.likes} • 👎 ${votes.dislikes}" else "👎 ${votes.dislikes}"
-                            votesView.visibility = View.VISIBLE
+                if (prefs.returnDislikeEnabled) {
+                    ioExecutor.execute {
+                        val votes = DislikeClient.fetchVotes(item.videoId)
+                        mainHandler.post {
+                            if (votes != null && NativeMediaPlayerEngine.snapshot.item?.videoId == item.videoId) {
+                                votesView.text = if (votes.likes.isNotBlank()) "👍 ${votes.likes} • 👎 ${votes.dislikes}" else "👎 ${votes.dislikes}"
+                                votesView.visibility = View.VISIBLE
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    private fun toggleInfoPanel(panel: String) {
+        if (activeInfoPanel == panel) {
+            activeInfoPanel = ""
+            infoPanelCard.visibility = View.GONE
+            updateInfoTabColors()
+            return
+        }
+        activeInfoPanel = panel
+        updateInfoTabColors()
+        infoPanelCard.removeAllViews()
+        infoPanelCard.visibility = View.VISIBLE
+
+        val item = NativeMediaPlayerEngine.snapshot.item ?: return
+        when (panel) {
+            "desc" -> {
+                val desc = NativeMediaPlayerEngine.resolvedStreams?.description.orEmpty().trim()
+                infoPanelCard.addView(TextView(this).apply {
+                    text = desc.ifBlank { getString(R.string.empty_feed) }
+                    textSize = 13.5f
+                    setTextColor(palette.textPrimary)
+                    setTextIsSelectable(true)
+                })
+            }
+            "lyrics" -> {
+                if (cachedLyricsVideoId == item.videoId) {
+                    renderLyricsText(cachedLyricsText)
+                } else {
+                    infoPanelCard.addView(makePanelHint(getString(R.string.loading_text)))
+                    val vid = item.videoId
+                    ioExecutor.execute {
+                        val lyrics = InnerTubeClient.fetchMusicLyrics(prefs, vid)
+                        mainHandler.post {
+                            cachedLyricsVideoId = vid
+                            cachedLyricsText = lyrics
+                            if (activeInfoPanel == "lyrics" && NativeMediaPlayerEngine.snapshot.item?.videoId == vid) {
+                                renderLyricsText(lyrics)
+                            }
+                        }
+                    }
+                }
+            }
+            "comments" -> {
+                if (cachedCommentsVideoId == item.videoId) {
+                    renderCommentsList(cachedComments)
+                } else {
+                    infoPanelCard.addView(makePanelHint(getString(R.string.loading_text)))
+                    val vid = item.videoId
+                    ioExecutor.execute {
+                        val list = InnerTubeClient.fetchVideoComments(prefs, vid)
+                        mainHandler.post {
+                            cachedCommentsVideoId = vid
+                            cachedComments = list
+                            if (activeInfoPanel == "comments" && NativeMediaPlayerEngine.snapshot.item?.videoId == vid) {
+                                renderCommentsList(list)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun renderLyricsText(text: String) {
+        infoPanelCard.removeAllViews()
+        infoPanelCard.addView(TextView(this).apply {
+            this.text = text.ifBlank { getString(R.string.lyrics_unavailable) }
+            textSize = 14.5f
+            setLineSpacing(dpF(4f), 1.0f)
+            setTextColor(if (text.isBlank()) palette.textSecondary else palette.textPrimary)
+            setTextIsSelectable(true)
+        })
+    }
+
+    private fun renderCommentsList(comments: List<CommentItem>) {
+        infoPanelCard.removeAllViews()
+        if (comments.isEmpty()) {
+            infoPanelCard.addView(makePanelHint(getString(R.string.comments_empty)))
+            return
+        }
+        for (c in comments) {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(6), 0, dp(10))
+            }
+            val meta = listOf(c.author, c.publishedTime, if (c.likes.isNotBlank()) "👍 ${c.likes}" else "")
+                .filter { it.isNotBlank() }
+                .joinToString(" • ")
+            box.addView(TextView(this).apply {
+                text = meta
+                textSize = 12f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(palette.textSecondary)
+            })
+            box.addView(TextView(this).apply {
+                text = c.text
+                textSize = 13.5f
+                setTextColor(palette.textPrimary)
+                setPadding(0, dp(3), 0, 0)
+            })
+            infoPanelCard.addView(box)
+            infoPanelCard.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+                setBackgroundColor(palette.border)
+            })
+        }
+    }
+
+    private fun makePanelHint(msg: String): TextView = TextView(this).apply {
+        text = msg
+        textSize = 13.5f
+        setTextColor(palette.textSecondary)
+    }
+
+    private fun updateInfoTabColors() {
+        lyricsTogglePill.setTextColor(if (activeInfoPanel == "lyrics") palette.accentMusic else palette.textPrimary)
+        descTogglePill.setTextColor(if (activeInfoPanel == "desc") palette.accentShield else palette.textPrimary)
+        commentsTogglePill.setTextColor(if (activeInfoPanel == "comments") palette.accentYoutube else palette.textPrimary)
+    }
+
+    private fun showEqPicker() {
+        val codes = arrayOf(
+            AudioFxController.PRESET_FLAT,
+            AudioFxController.PRESET_BASS,
+            AudioFxController.PRESET_POP,
+            AudioFxController.PRESET_ROCK,
+            AudioFxController.PRESET_VOCAL,
+            AudioFxController.PRESET_NIGHT
+        )
+        val labels = arrayOf(
+            getString(R.string.eq_flat),
+            getString(R.string.eq_bass),
+            getString(R.string.eq_pop),
+            getString(R.string.eq_rock),
+            getString(R.string.eq_vocal),
+            getString(R.string.eq_night)
+        )
+        val idx = codes.indexOf(prefs.eqPreset).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.pref_equalizer)
+            .setSingleChoiceItems(labels, idx) { dlg, which ->
+                NativeMediaPlayerEngine.setEqPreset(codes[which])
+                updatePills(NativeMediaPlayerEngine.snapshot)
+                showToastPill("EQ: ${labels[which]}")
+                dlg.dismiss()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
     }
 
     override fun onQueueUpdated(queue: List<MediaItem>, currentIndex: Int) {
@@ -1088,6 +1417,9 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
 
     private fun updatePills(snap: PlayerSnapshot) {
         speedPill.text = if (snap.playbackSpeed == snap.playbackSpeed.toInt().toFloat()) "${snap.playbackSpeed.toInt()}.0x" else "${snap.playbackSpeed}x"
+        val eqActive = prefs.eqPreset != AudioFxController.PRESET_FLAT
+        eqPill.text = if (eqActive) "EQ • ${prefs.eqPreset.uppercase(Locale.US)}" else "EQ"
+        eqPill.setTextColor(if (eqActive) palette.accentMusic else palette.textPrimary)
         loopPill.setTextColor(if (snap.isLooping) palette.accentShield else palette.textPrimary)
         musicLoopBtn.setColorFilter(if (snap.isLooping) palette.accentShield else palette.textSecondary, PorterDuff.Mode.SRC_IN)
         val rem = NativeMediaPlayerEngine.getSleepTimerRemainingMinutes()

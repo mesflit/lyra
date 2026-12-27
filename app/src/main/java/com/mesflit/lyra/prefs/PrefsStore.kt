@@ -72,6 +72,18 @@ class PrefsStore(context: Context) {
         get() = sp.getBoolean(KEY_RYD_ENABLED, true)
         set(value) = sp.edit().putBoolean(KEY_RYD_ENABLED, value).apply()
 
+    var syncWatchHistoryEnabled: Boolean
+        get() = sp.getBoolean(KEY_SYNC_WATCH_HISTORY, true)
+        set(value) = sp.edit().putBoolean(KEY_SYNC_WATCH_HISTORY, value).apply()
+
+    var resumePlaybackEnabled: Boolean
+        get() = sp.getBoolean(KEY_RESUME_PLAYBACK, true)
+        set(value) = sp.edit().putBoolean(KEY_RESUME_PLAYBACK, value).apply()
+
+    var eqPreset: String
+        get() = sp.getString(KEY_EQ_PRESET, "flat") ?: "flat"
+        set(value) = sp.edit().putString(KEY_EQ_PRESET, value).apply()
+
     var fallbackInstanceUrl: String
         get() = sp.getString(KEY_FALLBACK_URL, "") ?: ""
         set(value) = sp.edit().putString(KEY_FALLBACK_URL, value.trim()).apply()
@@ -232,7 +244,38 @@ class PrefsStore(context: Context) {
     }
 
     fun clearHistory() {
-        sp.edit().putString(KEY_HISTORY, "[]").apply()
+        sp.edit().putString(KEY_HISTORY, "[]").remove(KEY_RESUME_MAP).apply()
+    }
+
+    // Resume Playback Position (remembers timestamp for videos > 90s)
+    fun getResumePosition(videoId: String): Long {
+        if (!resumePlaybackEnabled || videoId.isBlank()) return 0L
+        return try {
+            val map = JSONObject(sp.getString(KEY_RESUME_MAP, "{}") ?: "{}")
+            map.optLong(videoId, 0L)
+        } catch (_: Throwable) {
+            0L
+        }
+    }
+
+    @Synchronized
+    fun saveResumePosition(videoId: String, positionMs: Long, durationMs: Long) {
+        if (!resumePlaybackEnabled || videoId.isBlank() || durationMs < 90_000L) return
+        try {
+            val map = JSONObject(sp.getString(KEY_RESUME_MAP, "{}") ?: "{}")
+            val pct = positionMs.toDouble() / durationMs.toDouble()
+            if (positionMs < 8_000L || pct >= 0.93) {
+                map.remove(videoId)
+            } else {
+                map.put(videoId, positionMs)
+                if (map.length() > 50) {
+                    val firstKey = map.keys().next()
+                    map.remove(firstKey)
+                }
+            }
+            sp.edit().putString(KEY_RESUME_MAP, map.toString()).apply()
+        } catch (_: Throwable) {
+        }
     }
 
     // Custom User Playlists
@@ -408,6 +451,10 @@ class PrefsStore(context: Context) {
         private const val KEY_AUTO_LANDSCAPE = "auto_landscape_fs"
         private const val KEY_HIDE_SHORTS = "hide_shorts"
         private const val KEY_RYD_ENABLED = "ryd_enabled"
+        private const val KEY_SYNC_WATCH_HISTORY = "sync_watch_history"
+        private const val KEY_RESUME_PLAYBACK = "resume_playback"
+        private const val KEY_EQ_PRESET = "eq_preset"
+        private const val KEY_RESUME_MAP = "resume_positions_json"
         private const val KEY_FALLBACK_URL = "fallback_instance_url"
 
         private const val KEY_SB_ENABLED = "sb_enabled"

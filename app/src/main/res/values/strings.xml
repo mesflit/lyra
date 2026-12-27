@@ -173,4 +173,33 @@
     <string name="about_stack_label">Architecture</string>
     <string name="about_apis_label">Open &amp; Direct APIs</string>
     <string name="about_source_btn">View Source Code on GitHub</string>
+    <string name="action_check_update">Check for Updates</string>
+    <string name="update_checking">Checking GitHub Releases…</string>
+    <string name="update_up_to_date">You are on the latest version (%1$s)</string>
+    <string name="update_available">Update available: %1$s</string>
+    <string name="action_download">Download</string>
+
+    <string name="pref_sync_history">Sync Google Watch &amp; Music History</string>
+    <string name="pref_sync_history_desc">Records watched videos &amp; played music to your signed-in YouTube account to improve recommendations</string>
+    <string name="pref_resume_playback">Resume Playback Position</string>
+    <string name="pref_resume_playback_desc">Automatically continue long videos from where you left off</string>
+    <string name="pref_equalizer">Audio Equalizer &amp; Bass Boost</string>
+    <string name="eq_flat">Flat (Off)</string>
+    <string name="eq_bass">Bass Boost</string>
+    <string name="eq_pop">Pop</string>
+    <string name="eq_rock">Rock</string>
+    <string name="eq_vocal">Vocal / Podcast</string>
+    <string name="eq_night">Night / Soft</string>
+    <string name="action_subscribe">Subscribe</string>
+    <string name="action_subscribed">Subscribed</string>
+    <string name="action_watch_later">Watch Later</string>
+    <string name="toast_added_watch_later">Saved to Watch Later</string>
+    <string name="toast_signin_required">Sign in with Google first</string>
+    <string name="sec_lyrics">Lyrics</string>
+    <string name="lyrics_unavailable">No lyrics available for this track.</string>
+    <string name="sec_description">Description</string>
+    <string name="sec_comments">Comments</string>
+    <string name="comments_empty">No comments loaded.</string>
+    <string name="gesture_brightness">Brightness</string>
+    <string name="gesture_volume">Volume</string>
 </resources>

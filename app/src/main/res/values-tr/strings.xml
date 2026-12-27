@@ -173,4 +173,33 @@
     <string name="about_stack_label">Mimari</string>
     <string name="about_apis_label">Açık ve Doğrudan API\'ler</string>
     <string name="about_source_btn">GitHub\'da Kaynak Kodunu Gör</string>
+    <string name="action_check_update">Güncellemeleri Kontrol Et</string>
+    <string name="update_checking">GitHub Releases kontrol ediliyor…</string>
+    <string name="update_up_to_date">En güncel sürümü kullanıyorsunuz (%1$s)</string>
+    <string name="update_available">Yeni sürüm hazır: %1$s</string>
+    <string name="action_download">İndir</string>
+
+    <string name="pref_sync_history">Google İzleme ve Müzik Geçmişini Kaydet</string>
+    <string name="pref_sync_history_desc">İzlediğiniz videoları ve dinlediğiniz müzikleri Google hesabınıza kaydeder, önerilerinizi kişiselleştirir</string>
+    <string name="pref_resume_playback">Kaldığın Yerden Devam Et</string>
+    <string name="pref_resume_playback_desc">Uzun videolarda en son kaldığınız saniyeyi otomatik hatırlar</string>
+    <string name="pref_equalizer">Ses Ekolayzer ve Bas Güçlendirme</string>
+    <string name="eq_flat">Düz (Kapalı)</string>
+    <string name="eq_bass">Bas Güçlendirme</string>
+    <string name="eq_pop">Pop</string>
+    <string name="eq_rock">Rock</string>
+    <string name="eq_vocal">Vokal / Podcast</string>
+    <string name="eq_night">Gece / Yumuşak</string>
+    <string name="action_subscribe">Abone Ol</string>
+    <string name="action_subscribed">Abone Olundu</string>
+    <string name="action_watch_later">Daha Sonra İzle</string>
+    <string name="toast_added_watch_later">Daha Sonra İzle\'ye eklendi</string>
+    <string name="toast_signin_required">Önce Google Hesabı ile giriş yapın</string>
+    <string name="sec_lyrics">Şarkı Sözleri</string>
+    <string name="lyrics_unavailable">Bu parça için şarkı sözü bulunamadı.</string>
+    <string name="sec_description">Açıklama</string>
+    <string name="sec_comments">Yorumlar</string>
+    <string name="comments_empty">Yorum bulunamadı.</string>
+    <string name="gesture_brightness">Parlaklık</string>
+    <string name="gesture_volume">Ses</string>
 </resources>

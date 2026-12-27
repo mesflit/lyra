@@ -188,6 +188,11 @@ class ShortsActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
             val item = NativeMediaPlayerEngine.snapshot.item ?: return@makeIconButton
             val added = prefs.toggleFavorite(item)
             updateFavIcon(item.videoId)
+            if (prefs.getAccountProfile().signedIn) {
+                ioExecutor.execute {
+                    com.mesflit.lyra.data.InnerTubeClient.setVideoLike(prefs, item.videoId, added, isMusic = false)
+                }
+            }
             Toast.makeText(this, if (added) R.string.toast_fav_added else R.string.toast_fav_removed, Toast.LENGTH_SHORT).show()
         }
         rightRail.addView(btnFav, LinearLayout.LayoutParams(dp(46), dp(46)).apply { bottomMargin = dp(12) })

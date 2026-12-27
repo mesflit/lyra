@@ -81,6 +81,27 @@ class AboutActivity : BaseActivity() {
         body.addView(card)
 
         body.addView(TextView(this).apply {
+            text = getString(R.string.action_check_update)
+            textSize = 14.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(palette.textPrimary)
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(18) }
+            background = UiDrawables.clickableCard(
+                (palette.accentShield and 0x00FFFFFF) or 0x33000000,
+                palette.accentShield,
+                palette.ripple,
+                dpF(12f),
+                dp(1)
+            )
+            setOnClickListener { checkForUpdates() }
+        })
+
+        body.addView(TextView(this).apply {
             text = getString(R.string.about_source_btn)
             textSize = 14.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -90,7 +111,7 @@ class AboutActivity : BaseActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(18) }
+            ).apply { topMargin = dp(10) }
             background = UiDrawables.clickableCard(palette.surfaceElevated, palette.border, palette.ripple, dpF(12f), dp(1))
             setOnClickListener {
                 try {
@@ -103,6 +124,48 @@ class AboutActivity : BaseActivity() {
         scroll.addView(body)
         root.addView(scroll)
         setContentView(root)
+    }
+
+    private fun checkForUpdates() {
+        android.widget.Toast.makeText(this, R.string.update_checking, android.widget.Toast.LENGTH_SHORT).show()
+        java.util.concurrent.Executors.newSingleThreadExecutor().execute {
+            try {
+                val resp = com.mesflit.lyra.data.HttpClient.get(
+                    "https://api.github.com/repos/mesflit/lyra/releases/latest",
+                    mapOf("User-Agent" to "Lyra-Android/${BuildConfig.VERSION_NAME}", "Accept" to "application/vnd.github+json"),
+                    timeoutMs = 7000
+                )
+                if (resp.code == 200) {
+                    val obj = org.json.JSONObject(resp.body)
+                    val tag = obj.optString("tag_name").trim()
+                    val htmlUrl = obj.optString("html_url", "https://github.com/mesflit/lyra/releases")
+                    val latestClean = tag.removePrefix("v")
+                    val currentClean = BuildConfig.VERSION_NAME.removePrefix("v")
+                    mainHandler.post {
+                        if (latestClean.isNotBlank() && latestClean != currentClean) {
+                            android.app.AlertDialog.Builder(this)
+                                .setTitle(getString(R.string.update_available, tag))
+                                .setMessage(obj.optString("body").take(500))
+                                .setPositiveButton(R.string.action_download) { _, _ ->
+                                    try {
+                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(htmlUrl)))
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+                                .setNegativeButton(R.string.action_close, null)
+                                .show()
+                        } else {
+                            android.widget.Toast.makeText(
+                                this,
+                                getString(R.string.update_up_to_date, "v$currentClean"),
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun infoLine(label: String, value: String): LinearLayout = LinearLayout(this).apply {

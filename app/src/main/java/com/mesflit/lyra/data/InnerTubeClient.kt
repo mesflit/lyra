@@ -1,6 +1,7 @@
 package com.mesflit.lyra.data
 
 import com.mesflit.lyra.auth.GoogleAuthManager
+import com.mesflit.lyra.model.CommentItem
 import com.mesflit.lyra.model.FeedChip
 import com.mesflit.lyra.model.FeedShelf
 import com.mesflit.lyra.model.MediaItem
@@ -302,6 +303,203 @@ object InnerTubeClient {
                 }
             }
             emptyList()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    // -------------------- Account Actions (Like, Subscribe, Watch Later) --------------------
+
+    fun setVideoLike(prefs: PrefsStore, videoId: String, liked: Boolean, isMusic: Boolean): Boolean {
+        if (videoId.length < 8 || !prefs.getAccountProfile().signedIn) return false
+        return try {
+            val origin = if (isMusic) YTM_ORIGIN else YT_ORIGIN
+            val path = if (liked) "like/like" else "like/removelike"
+            val body = JSONObject().apply {
+                put("context", if (isMusic) musicContext(prefs) else webContext(prefs))
+                put("target", JSONObject().put("videoId", videoId))
+            }.toString()
+            val headers = if (isMusic) ytmHeaders(prefs) else ytHeaders(prefs)
+            val resp = HttpClient.postJson("$origin/youtubei/v1/$path?prettyPrint=false", body, headers, timeoutMs = 6000)
+            resp.code in 200..299
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun setChannelSubscription(prefs: PrefsStore, channelId: String, subscribe: Boolean): Boolean {
+        if (channelId.isBlank() || !prefs.getAccountProfile().signedIn) return false
+        return try {
+            val path = if (subscribe) "subscription/subscribe" else "subscription/unsubscribe"
+            val body = JSONObject().apply {
+                put("context", webContext(prefs))
+                put("channelIds", JSONArray().put(channelId))
+            }.toString()
+            val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/$path?prettyPrint=false", body, ytHeaders(prefs), timeoutMs = 6000)
+            resp.code in 200..299
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun addToWatchLater(prefs: PrefsStore, videoId: String): Boolean {
+        if (videoId.length < 8 || !prefs.getAccountProfile().signedIn) return false
+        return try {
+            val body = JSONObject().apply {
+                put("context", webContext(prefs))
+                put("playlistId", "WL")
+                put("actions", JSONArray().put(JSONObject().apply {
+                    put("action", "ACTION_ADD_VIDEO")
+                    put("addedVideoId", videoId)
+                }))
+            }.toString()
+            val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/browse/edit_playlist?prettyPrint=false", body, ytHeaders(prefs), timeoutMs = 6000)
+            resp.code in 200..299
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    // -------------------- Lyrics & Comments --------------------
+
+    fun fetchMusicLyrics(prefs: PrefsStore, videoId: String): String {
+        if (videoId.length < 8) return ""
+        return try {
+            val nextBody = JSONObject().apply {
+                put("context", musicContext(prefs))
+                put("videoId", videoId)
+                put("isAudioOnly", true)
+            }.toString()
+            val nextResp = HttpClient.postJson("$YTM_ORIGIN/youtubei/v1/next?prettyPrint=false", nextBody, ytmHeaders(prefs), timeoutMs = 6000)
+            if (nextResp.code !in 200..299) return ""
+
+            var lyricsBrowseId = ""
+            fun findLyricsBid(node: Any?, depth: Int) {
+                if (lyricsBrowseId.isNotBlank() || node == null || depth > 20) return
+                when (node) {
+                    is JSONObject -> {
+                        val bid = node.optString("browseId")
+                        if (bid.startsWith("MPLYt")) {
+                            lyricsBrowseId = bid
+                            return
+                        }
+                        val keys = node.keys()
+                        while (keys.hasNext()) findLyricsBid(node.opt(keys.next()), depth + 1)
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) findLyricsBid(node.opt(i), depth + 1)
+                    }
+                }
+            }
+            findLyricsBid(JSONObject(nextResp.body), 0)
+            if (lyricsBrowseId.isBlank()) return ""
+
+            val browseRaw = browseMusicRaw(prefs, lyricsBrowseId) ?: return ""
+            var lyricsText = ""
+            fun findDesc(node: Any?, depth: Int) {
+                if (lyricsText.isNotBlank() || node == null || depth > 20) return
+                when (node) {
+                    is JSONObject -> {
+                        if (node.has("musicDescriptionShelfRenderer")) {
+                            lyricsText = readText(node.optJSONObject("musicDescriptionShelfRenderer")?.optJSONObject("description"))
+                            return
+                        }
+                        val keys = node.keys()
+                        while (keys.hasNext()) findDesc(node.opt(keys.next()), depth + 1)
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) findDesc(node.opt(i), depth + 1)
+                    }
+                }
+            }
+            findDesc(JSONObject(browseRaw), 0)
+            lyricsText.trim()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    fun fetchVideoComments(prefs: PrefsStore, videoId: String): List<CommentItem> {
+        if (videoId.length < 8) return emptyList()
+        return try {
+            val nextBody = JSONObject().apply {
+                put("context", webContext(prefs))
+                put("videoId", videoId)
+            }.toString()
+            val nextResp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/next?prettyPrint=false", nextBody, ytHeaders(prefs), timeoutMs = 6000)
+            if (nextResp.code !in 200..299) return emptyList()
+
+            var token = ""
+            fun findTok(node: Any?, depth: Int) {
+                if (token.isNotBlank() || node == null || depth > 22) return
+                when (node) {
+                    is JSONObject -> {
+                        if (node.optString("targetId") == "comments-section") {
+                            fun innerTok(x: Any?, d: Int) {
+                                if (token.isNotBlank() || x == null || d > 10) return
+                                when (x) {
+                                    is JSONObject -> {
+                                        val t = x.optString("token")
+                                        if (t.length > 20) {
+                                            token = t
+                                            return
+                                        }
+                                        val ks = x.keys()
+                                        while (ks.hasNext()) innerTok(x.opt(ks.next()), d + 1)
+                                    }
+                                    is JSONArray -> {
+                                        for (i in 0 until x.length()) innerTok(x.opt(i), d + 1)
+                                    }
+                                }
+                            }
+                            innerTok(node, 0)
+                            return
+                        }
+                        val keys = node.keys()
+                        while (keys.hasNext()) findTok(node.opt(keys.next()), depth + 1)
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) findTok(node.opt(i), depth + 1)
+                    }
+                }
+            }
+            findTok(JSONObject(nextResp.body), 0)
+            if (token.isBlank()) return emptyList()
+
+            val cBody = JSONObject().apply {
+                put("context", webContext(prefs))
+                put("continuation", token)
+            }.toString()
+            val cResp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/next?prettyPrint=false", cBody, ytHeaders(prefs), timeoutMs = 6000)
+            if (cResp.code !in 200..299) return emptyList()
+
+            val out = ArrayList<CommentItem>()
+            fun collect(node: Any?, depth: Int) {
+                if (node == null || depth > 22) return
+                when (node) {
+                    is JSONObject -> {
+                        if (node.has("commentEntityPayload")) {
+                            val p = node.optJSONObject("commentEntityPayload") ?: return
+                            val author = p.optJSONObject("author")?.optString("displayName").orEmpty()
+                            val props = p.optJSONObject("properties")
+                            val content = props?.optJSONObject("content")?.optString("content").orEmpty().trim()
+                            val pub = props?.optString("publishedTime").orEmpty()
+                            val likes = p.optJSONObject("toolbar")?.optString("likeCountNotliked").orEmpty()
+                            if (content.isNotBlank()) {
+                                out.add(CommentItem(author = author.ifBlank { "User" }, text = content, likes = likes, publishedTime = pub))
+                            }
+                            return
+                        }
+                        val keys = node.keys()
+                        while (keys.hasNext()) collect(node.opt(keys.next()), depth + 1)
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) collect(node.opt(i), depth + 1)
+                    }
+                }
+            }
+            collect(JSONObject(cResp.body), 0)
+            out.take(25)
         } catch (_: Throwable) {
             emptyList()
         }

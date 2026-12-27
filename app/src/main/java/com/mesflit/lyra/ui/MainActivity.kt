@@ -224,6 +224,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
 
         brandIcon = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(7) }
+            setOnClickListener { loadActiveTab() }
         }
         brandTitle = TextView(this).apply {
             textSize = 18.5f
@@ -231,6 +232,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             setTextColor(palette.textPrimary)
             letterSpacing = -0.02f
             maxLines = 1
+            setOnClickListener { loadActiveTab() }
         }
         brandRow.addView(brandIcon)
         brandRow.addView(brandTitle)
@@ -1372,6 +1374,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
 
     private fun showItemActionMenu(item: MediaItem) {
         val actions = arrayOf(
+            getString(R.string.action_watch_later),
             getString(R.string.action_add_to_playlist),
             getString(if (prefs.isFavorite(item.videoId)) R.string.toast_fav_removed else R.string.toast_fav_added),
             getString(R.string.cd_audio_only),
@@ -1381,13 +1384,34 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             .setTitle(item.title)
             .setItems(actions) { _, which ->
                 when (which) {
-                    0 -> showAddToPlaylistPicker(item)
-                    1 -> {
+                    0 -> {
+                        if (!prefs.getAccountProfile().signedIn) {
+                            Toast.makeText(this, R.string.toast_signin_required, Toast.LENGTH_SHORT).show()
+                        } else {
+                            ioExecutor.execute {
+                                val ok = InnerTubeClient.addToWatchLater(prefs, item.videoId)
+                                mainHandler.post {
+                                    Toast.makeText(
+                                        this,
+                                        if (ok) R.string.toast_added_watch_later else R.string.empty_feed,
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                    }
+                    1 -> showAddToPlaylistPicker(item)
+                    2 -> {
                         val added = prefs.toggleFavorite(item)
+                        if (prefs.getAccountProfile().signedIn) {
+                            ioExecutor.execute {
+                                InnerTubeClient.setVideoLike(prefs, item.videoId, added, item.isMusic)
+                            }
+                        }
                         Toast.makeText(this, if (added) R.string.toast_fav_added else R.string.toast_fav_removed, Toast.LENGTH_SHORT).show()
                     }
-                    2 -> openInPlayer(item, feedItems.toList(), forceAudioOnly = true)
-                    3 -> {
+                    3 -> openInPlayer(item, feedItems.toList(), forceAudioOnly = true)
+                    4 -> {
                         val url = if (item.isMusic) "https://music.youtube.com/watch?v=${item.videoId}" else "https://youtu.be/${item.videoId}"
                         try {
                             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), getString(R.string.quick_share_url)))

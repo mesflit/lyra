@@ -17,6 +17,7 @@ import com.mesflit.lyra.LyraApp
 import com.mesflit.lyra.data.InnerTubeClient
 import com.mesflit.lyra.data.SponsorBlockClient
 import com.mesflit.lyra.data.StreamResolver
+import com.mesflit.lyra.data.WatchHistoryReporter
 import com.mesflit.lyra.model.MediaItem
 import com.mesflit.lyra.model.PlayerSnapshot
 import com.mesflit.lyra.model.ResolvedStreams
@@ -86,6 +87,12 @@ object NativeMediaPlayerEngine {
     private var sleepEndTimeMs: Long = 0L
     private var sleepEndOfTrack: Boolean = false
 
+    private var currentCpn: String = ""
+    private var playbackReportedVideoId: String = ""
+    private var lastReportedWatchSec: Double = 0.0
+    private var lastWatchtimePingMs: Long = 0L
+    private var lastResumeSavedMs: Long = 0L
+
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
@@ -127,7 +134,18 @@ object NativeMediaPlayerEngine {
                         else -> snapshot.durationMs
                     }
                     val playing = mp.isPlaying
-                    if (playing) checkSponsorBlock(pos)
+                    if (playing) {
+                        checkSponsorBlock(pos)
+                        val now = System.currentTimeMillis()
+                        val item = snapshot.item
+                        if (item != null && !item.isMusic && !item.isShort && now - lastResumeSavedMs >= 5000L) {
+                            lastResumeSavedMs = now
+                            prefs?.saveResumePosition(item.videoId, pos, dur)
+                        }
+                        if (now - lastWatchtimePingMs >= 30_000L) {
+                            flushWatchtimeAsync(isPlaying = true, isFinal = false)
+                        }
+                    }
                     updateSnapshot(
                         snapshot.copy(
                             isPlaying = playing,
@@ -245,9 +263,11 @@ object NativeMediaPlayerEngine {
         notifyQueueListeners()
 
         val audioOnly = forceAudioOnly ?: (item.isMusic || p.audioOnlyEnabled)
+        flushWatchtimeAsync(isPlaying = false, isFinal = true)
         p.recordHistory(item)
         failedSources.clear()
-        startLoad(item, audioOnly, seekToMs = 0L, preferredQuality = p.preferredQuality, isFailover = false)
+        val resumeMs = if (!item.isMusic && !item.isShort) p.getResumePosition(item.videoId) else 0L
+        startLoad(item, audioOnly, seekToMs = resumeMs, preferredQuality = p.preferredQuality, isFailover = false)
     }
 
     fun playQueueIndex(index: Int) {
@@ -259,10 +279,12 @@ object NativeMediaPlayerEngine {
         } ?: return
         val p = prefs ?: return
         notifyQueueListeners()
+        flushWatchtimeAsync(isPlaying = false, isFinal = true)
         p.recordHistory(target)
         failedSources.clear()
         val audioOnly = target.isMusic || p.audioOnlyEnabled
-        startLoad(target, audioOnly, seekToMs = 0L, preferredQuality = p.preferredQuality, isFailover = false)
+        val resumeMs = if (!target.isMusic && !target.isShort) p.getResumePosition(target.videoId) else 0L
+        startLoad(target, audioOnly, seekToMs = resumeMs, preferredQuality = p.preferredQuality, isFailover = false)
     }
 
     fun playNext(): Boolean {
@@ -318,6 +340,12 @@ object NativeMediaPlayerEngine {
         try {
             if (mp.isPlaying) mp.pause()
             abandonAudioFocus()
+            snapshot.item?.let { item ->
+                if (!item.isMusic && !item.isShort) {
+                    prefs?.saveResumePosition(item.videoId, snapshot.positionMs, snapshot.durationMs)
+                }
+            }
+            flushWatchtimeAsync(isPlaying = false, isFinal = false)
             updateSnapshot(snapshot.copy(isPlaying = false), notifyService = true)
         } catch (_: Throwable) {
         }
@@ -354,6 +382,17 @@ object NativeMediaPlayerEngine {
         } catch (_: Throwable) {
         }
         updateSnapshot(snapshot.copy(isLooping = loop), notifyService = false)
+    }
+
+    fun setEqPreset(preset: String) {
+        prefs?.eqPreset = preset
+        val mp = mediaPlayer
+        if (mp != null && isPrepared) {
+            try {
+                AudioFxController.applyToSession(mp.audioSessionId, preset)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun resolvePlaybackUrl(format: com.mesflit.lyra.model.StreamFormat): String {
@@ -473,6 +512,13 @@ object NativeMediaPlayerEngine {
     }
 
     fun stopAndRelease() {
+        snapshot.item?.let { item ->
+            if (!item.isMusic && !item.isShort) {
+                prefs?.saveResumePosition(item.videoId, snapshot.positionMs, snapshot.durationMs)
+            }
+        }
+        flushWatchtimeAsync(isPlaying = false, isFinal = true)
+        playbackReportedVideoId = ""
         loadGeneration.incrementAndGet()
         mainHandler.removeCallbacks(progressTicker)
         releasePlayerInternal()
@@ -759,6 +805,10 @@ object NativeMediaPlayerEngine {
                 requestAudioFocus()
                 preparedMp.start()
                 applyPlaybackSpeed(p?.defaultPlaybackSpeed ?: 1.0f)
+                try {
+                    AudioFxController.applyToSession(preparedMp.audioSessionId, p?.eqPreset ?: AudioFxController.PRESET_FLAT)
+                } catch (_: Throwable) {
+                }
 
                 val mpDur = preparedMp.duration.toLong()
                 val dur = if (mpDur > 0L) mpDur else (resolvedStreams?.durationSec ?: 0L) * 1000L
@@ -775,6 +825,21 @@ object NativeMediaPlayerEngine {
                     ),
                     notifyService = true
                 )
+                // Report playback start to Google Watch/Music History (only if signed in & enabled)
+                if (playbackReportedVideoId != item.videoId) {
+                    playbackReportedVideoId = item.videoId
+                    currentCpn = WatchHistoryReporter.generateCpn()
+                    lastReportedWatchSec = seekToMs / 1000.0
+                    lastWatchtimePingMs = System.currentTimeMillis()
+                    val pbUrl = resolvedStreams?.playbackTrackingUrl.orEmpty()
+                    val cpnSnap = currentCpn
+                    val isMus = item.isMusic || audioOnly
+                    if (p != null && pbUrl.isNotBlank()) {
+                        ioExecutor.execute {
+                            WatchHistoryReporter.reportPlaybackStart(p, pbUrl, cpnSnap, isMus)
+                        }
+                    }
+                }
                 mainHandler.removeCallbacks(progressTicker)
                 mainHandler.postDelayed(progressTicker, 500L)
                 preResolveNextInQueue()
@@ -794,6 +859,12 @@ object NativeMediaPlayerEngine {
 
             mp.setOnCompletionListener {
                 if (loadGeneration.get() != gen) return@setOnCompletionListener
+                snapshot.item?.let { doneItem ->
+                    if (!doneItem.isMusic && !doneItem.isShort) {
+                        p?.saveResumePosition(doneItem.videoId, snapshot.durationMs, snapshot.durationMs)
+                    }
+                }
+                flushWatchtimeAsync(isPlaying = false, isFinal = true)
                 if (sleepEndOfTrack) {
                     sleepEndOfTrack = false
                     updateSnapshot(snapshot.copy(isPlaying = false), notifyService = true)
@@ -844,6 +915,35 @@ object NativeMediaPlayerEngine {
         }
     }
 
+    private fun flushWatchtimeAsync(isPlaying: Boolean, isFinal: Boolean) {
+        val p = prefs ?: return
+        val streams = resolvedStreams ?: return
+        val wtUrl = streams.watchtimeTrackingUrl
+        val cpn = currentCpn
+        val item = snapshot.item ?: return
+        if (wtUrl.isBlank() || cpn.isBlank()) return
+        val curSec = snapshot.positionMs / 1000.0
+        val st = lastReportedWatchSec.coerceAtMost(curSec)
+        if (curSec - st < 1.0 && !isFinal) return
+        lastReportedWatchSec = curSec
+        lastWatchtimePingMs = System.currentTimeMillis()
+        val durSec = if (snapshot.durationMs > 0L) snapshot.durationMs / 1000L else streams.durationSec
+        val isMus = item.isMusic || snapshot.isAudioOnly
+        ioExecutor.execute {
+            WatchHistoryReporter.reportWatchtime(
+                prefs = p,
+                watchtimeUrl = wtUrl,
+                cpn = cpn,
+                startSec = st,
+                endSec = curSec,
+                durationSec = durSec,
+                isMusic = isMus,
+                isPlaying = isPlaying,
+                isFinal = isFinal
+            )
+        }
+    }
+
     private fun checkSponsorBlock(positionMs: Long) {
         val segs = sponsorSegments
         if (segs.isEmpty()) return
@@ -876,6 +976,7 @@ object NativeMediaPlayerEngine {
 
     private fun releasePlayerInternal() {
         isPrepared = false
+        AudioFxController.release()
         val mp = mediaPlayer
         mediaPlayer = null
         if (mp != null) {
