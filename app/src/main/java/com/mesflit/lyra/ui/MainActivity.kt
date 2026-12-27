@@ -34,6 +34,8 @@ import android.widget.Toast
 import com.mesflit.lyra.R
 import com.mesflit.lyra.data.ImageLoader
 import com.mesflit.lyra.data.InnerTubeClient
+import com.mesflit.lyra.model.FeedChip
+import com.mesflit.lyra.model.FeedShelf
 import com.mesflit.lyra.model.MediaItem
 import com.mesflit.lyra.model.PlayerSnapshot
 import com.mesflit.lyra.model.UserPlaylist
@@ -44,10 +46,13 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Dual-personality 100% Native Android UI:
- * - YouTube Mode: Full-width 16:9 video feed cards, 2-column vertical Shorts grid, Subscriptions,
- *   Library/You hub (History carousel, Favorites, Custom Playlists, Liked Videos), 5-tab YouTube bottom bar.
- * - YouTube Music Mode: Ambient dark Music header, horizontal Featured Album carousel + 56dp square
- *   Quick Picks song rows, Mood chips, Explore, Music Library, 4-tab YouTube Music bottom bar.
+ * - YouTube Mode: Personalized FEwhat_to_watch feed + real dynamic YouTube topic chips,
+ *   full-width 16:9 rounded video cards, 2-column rounded Shorts grid, Subscriptions,
+ *   Library hub (History, Watch Later, Liked Videos, YouTube Playlists, Local Favorites & Playlists),
+ *   and crisp 5-tab YouTube bottom bar.
+ * - YouTube Music Mode: Ambient plum dark header, authentic multi-shelf FEmusic_home / FEmusic_explore
+ *   (Listen Again, Quick Picks, Mixed for You, Charts — with playable Mixes & Albums!), Mood chips,
+ *   Music Library (Liked Music, Music History, YouTube Playlists), and 4-tab Music bottom bar.
  */
 class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
 
@@ -67,15 +72,15 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
     private lateinit var chipsScroll: HorizontalScrollView
     private lateinit var chipsRow: LinearLayout
     private lateinit var feedListView: ListView
-    private lateinit var musicCarouselHeader: LinearLayout
-    private lateinit var musicCarouselRow: LinearLayout
     private lateinit var hubScrollView: ScrollView
     private lateinit var hubContent: LinearLayout
     private lateinit var loadingSpinner: ProgressBar
     private lateinit var emptyLabel: TextView
 
-    // Persistent Mini-Player
-    private lateinit var miniPlayerBar: LinearLayout
+    // Persistent Mini-Player with live 2dp top progress bar
+    private lateinit var miniPlayerWrapper: LinearLayout
+    private lateinit var miniProgressFill: View
+    private lateinit var miniProgressTrack: FrameLayout
     private lateinit var miniThumb: ImageView
     private lateinit var miniTitle: TextView
     private lateinit var miniAuthor: TextView
@@ -84,6 +89,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
     private lateinit var bottomBar: LinearLayout
 
     private val feedItems = ArrayList<MediaItem>()
+    private var dynamicYouTubeChips: List<FeedChip> = emptyList()
     private lateinit var feedAdapter: FeedAdapter
     private val ioExecutor = Executors.newFixedThreadPool(3)
     private val feedGeneration = AtomicInteger(0)
@@ -91,7 +97,6 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
 
     // App personality: APP_YOUTUBE or APP_MUSIC
     private var appSurface: String = APP_YOUTUBE
-    // Active tab inside current personality
     private var ytTab: Int = YT_TAB_HOME
     private var musicTab: Int = MUSIC_TAB_HOME
     private var activeChipIndex: Int = 0
@@ -99,6 +104,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
 
     private var lastAppliedTheme: String = ""
     private var lastAppliedLanguage: String = ""
+    private var lastAuthFingerprint: String = ""
     private var notifAsked = false
 
     private val avatarColors = intArrayOf(
@@ -133,6 +139,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         NativeMediaPlayerEngine.init(this)
         lastAppliedTheme = prefs.themeMode
         lastAppliedLanguage = prefs.languageCode
+        lastAuthFingerprint = currentAuthFingerprint()
 
         buildLayout()
         applySystemBarStyle(palette.isDark)
@@ -157,11 +164,27 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             return
         }
         updateAccountIndicator()
+
+        // Immediately reload personalized feeds if user signed in, signed out, or switched Brand Channel!
+        val authFp = currentAuthFingerprint()
+        if (authFp != lastAuthFingerprint) {
+            lastAuthFingerprint = authFp
+            dynamicYouTubeChips = emptyList()
+            activeChipIndex = 0
+            loadActiveTab()
+            return
+        }
+
         if ((appSurface == APP_YOUTUBE && ytTab == YT_TAB_LIBRARY) ||
             (appSurface == APP_MUSIC && musicTab == MUSIC_TAB_LIBRARY)
         ) {
             renderLibraryHub()
         }
+    }
+
+    private fun currentAuthFingerprint(): String {
+        val p = prefs.getAccountProfile()
+        return "${p.signedIn}|${prefs.brandPageId}|${prefs.authSapisid.take(8)}"
     }
 
     @Deprecated("Deprecated in Java")
@@ -188,7 +211,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         }
         applyRootInsetsPadding(rootLayout, applyTop = true, applyBottom = true)
 
-        // Top Header (transforms between YouTube bar and YouTube Music ambient bar)
+        // Top Header (clean compact sizing safe down to 360dp width)
         topHeader = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -196,17 +219,18 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         brandRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(8), dp(8), dp(8))
+            setPadding(dp(12), dp(6), dp(6), dp(6))
         }
 
         brandIcon = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(8) }
+            layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(7) }
         }
         brandTitle = TextView(this).apply {
-            textSize = 20f
+            textSize = 18.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(palette.textPrimary)
             letterSpacing = -0.02f
+            maxLines = 1
         }
         brandRow.addView(brandIcon)
         brandRow.addView(brandTitle)
@@ -216,14 +240,15 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         })
 
         modeSwitchPill = TextView(this).apply {
-            textSize = 12f
+            textSize = 11.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(palette.textPrimary)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            maxLines = 1
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(4) }
+            ).apply { marginEnd = dp(2) }
             setOnClickListener {
                 appSurface = if (appSurface == APP_YOUTUBE) APP_MUSIC else APP_YOUTUBE
                 prefs.lastMode = if (appSurface == APP_MUSIC) PrefsStore.MODE_MUSIC else PrefsStore.MODE_YOUTUBE
@@ -233,18 +258,18 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         brandRow.addView(modeSwitchPill)
 
         brandRow.addView(
-            makeIconButton(R.drawable.ic_search, getString(R.string.search_hint), palette.textPrimary, sizeDp = 40, padDp = 9) {
+            makeIconButton(R.drawable.ic_search, getString(R.string.search_hint), palette.textPrimary, sizeDp = 38, padDp = 9) {
                 toggleSearchBar(true)
             }
         )
 
-        btnAccount = makeIconButton(R.drawable.ic_account, getString(R.string.account_title), palette.textSecondary, sizeDp = 40, padDp = 9) {
+        btnAccount = makeIconButton(R.drawable.ic_account, getString(R.string.account_title), palette.textSecondary, sizeDp = 38, padDp = 9) {
             startActivity(Intent(this, AccountActivity::class.java))
         }
         brandRow.addView(btnAccount)
 
         brandRow.addView(
-            makeIconButton(R.drawable.ic_settings, getString(R.string.cd_settings), palette.textSecondary, sizeDp = 40, padDp = 9) {
+            makeIconButton(R.drawable.ic_settings, getString(R.string.cd_settings), palette.textSecondary, sizeDp = 38, padDp = 9) {
                 startActivity(Intent(this, SettingsActivity::class.java))
             }
         )
@@ -254,11 +279,11 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         searchBarRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(6), dp(10), dp(6))
+            setPadding(dp(6), dp(6), dp(10), dp(6))
             visibility = View.GONE
         }
         searchBarRow.addView(
-            makeIconButton(R.drawable.ic_back, getString(R.string.cd_back), palette.textPrimary, sizeDp = 40, padDp = 9) {
+            makeIconButton(R.drawable.ic_back, getString(R.string.cd_back), palette.textPrimary, sizeDp = 38, padDp = 8) {
                 toggleSearchBar(false)
             }
         )
@@ -273,7 +298,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             hint = getString(R.string.search_hint)
             setHintTextColor(palette.textSecondary)
             setTextColor(palette.textPrimary)
-            textSize = 14.5f
+            textSize = 14f
             background = null
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEARCH
@@ -308,7 +333,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         searchBarRow.addView(searchBox)
         topHeader.addView(searchBarRow)
 
-        // Filter / Mood Chips
+        // Filter / Topic / Mood Chips
         chipsScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             setPadding(dp(12), dp(2), dp(12), dp(8))
@@ -330,57 +355,25 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         }
         rootLayout.addView(suggestionsBox)
 
-        // Content Stack
+        // Content Stack (Header-free ListView for YouTube Feed / Search + ScrollView for Music Shelves / Shorts / Library)
         val contentStack = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
-        // Music Horizontal Featured Carousel Header (attached to ListView in Music mode)
-        musicCarouselHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(8))
-            visibility = View.GONE
-        }
-        musicCarouselHeader.addView(TextView(this).apply {
-            text = getString(R.string.music_featured_picks)
-            textSize = 18f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(palette.textPrimary)
-            setPadding(dp(16), dp(4), dp(16), dp(10))
-        })
-        val carouselScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setPadding(dp(12), 0, dp(12), dp(8))
-        }
-        musicCarouselRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        carouselScroll.addView(musicCarouselRow)
-        musicCarouselHeader.addView(carouselScroll)
-        musicCarouselHeader.addView(TextView(this).apply {
-            text = getString(R.string.music_quick_picks)
-            textSize = 18f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(palette.textPrimary)
-            setPadding(dp(16), dp(8), dp(16), dp(6))
-        })
-
         feedAdapter = FeedAdapter()
         feedListView = ListView(this).apply {
-            addHeaderView(musicCarouselHeader, null, false)
             adapter = feedAdapter
             divider = null
             dividerHeight = 0
             setSelector(android.R.color.transparent)
             clipToPadding = false
-            setPadding(0, 0, 0, dp(12))
+            setPadding(0, dp(4), 0, dp(12))
         }
         contentStack.addView(
             feedListView,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
 
-        // Hub ScrollView for Library / You / Shorts Grid / Playlists
         hubScrollView = ScrollView(this).apply {
             visibility = View.GONE
             isFillViewport = true
@@ -388,7 +381,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         }
         hubContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(24))
+            setPadding(dp(12), dp(6), dp(12), dp(24))
         }
         hubScrollView.addView(hubContent)
         contentStack.addView(hubScrollView)
@@ -414,9 +407,9 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         contentStack.addView(emptyLabel)
         rootLayout.addView(contentStack)
 
-        // Mini-Player Bar
-        miniPlayerBar = buildMiniPlayerBar()
-        rootLayout.addView(miniPlayerBar)
+        // Persistent Mini-Player with Live Progress Bar
+        miniPlayerWrapper = buildMiniPlayerBar()
+        rootLayout.addView(miniPlayerWrapper)
 
         rootLayout.addView(View(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
@@ -428,7 +421,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(palette.surface)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setPadding(dp(2), dp(4), dp(2), dp(4))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56))
         }
         rootLayout.addView(bottomBar)
@@ -445,7 +438,6 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         searchBarRow.visibility = View.GONE
         suggestionsBox.visibility = View.GONE
 
-        // Transform Header Aesthetics: YouTube clean bar vs YouTube Music ambient glow
         if (isMusic) {
             topHeader.background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
@@ -457,7 +449,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             brandIcon.setImageResource(R.drawable.ic_music)
             brandIcon.setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
             brandIcon.setPadding(dp(5), dp(5), dp(5), dp(5))
-            brandIcon.background = UiDrawables.card(palette.accentYoutube, Color.TRANSPARENT, dpF(13f), 0)
+            brandIcon.background = UiDrawables.card(palette.accentYoutube, Color.TRANSPARENT, dpF(12f), 0)
             brandTitle.text = "Music"
             modeSwitchPill.text = "YouTube"
             modeSwitchPill.background = UiDrawables.clickableCard(
@@ -522,6 +514,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            setPadding(dp(1), dp(2), dp(1), dp(2))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
             background = UiDrawables.clickableCard(Color.TRANSPARENT, Color.TRANSPARENT, palette.ripple, dpF(10f), 0)
             setOnClickListener { onClick() }
@@ -529,13 +522,14 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             addView(ImageView(this@MainActivity).apply {
                 setImageResource(iconRes)
                 setColorFilter(if (active) activeColor else palette.textSecondary, PorterDuff.Mode.SRC_IN)
-                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+                layoutParams = LinearLayout.LayoutParams(dp(21), dp(21))
             })
             addView(TextView(this@MainActivity).apply {
                 text = label
-                textSize = 10f
+                textSize = 9.5f
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER
                 typeface = Typeface.create("sans-serif-medium", if (active) Typeface.BOLD else Typeface.NORMAL)
                 setTextColor(if (active) activeColor else palette.textSecondary)
                 setPadding(0, dp(2), 0, 0)
@@ -544,8 +538,8 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
     }
 
     private fun loadActiveTab() {
-        musicCarouselHeader.visibility = View.GONE
         emptyLabel.visibility = View.GONE
+        emptyLabel.setOnClickListener(null)
 
         if (appSurface == APP_YOUTUBE) {
             when (ytTab) {
@@ -577,12 +571,24 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             }
         } else {
             when (musicTab) {
-                MUSIC_TAB_HOME, MUSIC_TAB_EXPLORE -> {
+                MUSIC_TAB_HOME -> {
                     chipsScroll.visibility = View.VISIBLE
-                    feedListView.visibility = View.VISIBLE
-                    hubScrollView.visibility = View.GONE
                     rebuildChips()
-                    loadMusicChip(activeChipIndex, "")
+                    if (activeChipIndex == 0) {
+                        feedListView.visibility = View.GONE
+                        hubScrollView.visibility = View.VISIBLE
+                        loadMusicShelves(isExplore = false)
+                    } else {
+                        feedListView.visibility = View.VISIBLE
+                        hubScrollView.visibility = View.GONE
+                        loadMusicMoodChip(activeChipIndex, "")
+                    }
+                }
+                MUSIC_TAB_EXPLORE -> {
+                    chipsScroll.visibility = View.GONE
+                    feedListView.visibility = View.GONE
+                    hubScrollView.visibility = View.VISIBLE
+                    loadMusicShelves(isExplore = true)
                 }
                 MUSIC_TAB_LIBRARY -> {
                     chipsScroll.visibility = View.GONE
@@ -596,15 +602,19 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
 
     private fun rebuildChips() {
         chipsRow.removeAllViews()
-        val chips = if (appSurface == APP_YOUTUBE) {
-            listOf(
-                getString(R.string.chip_all),
-                getString(R.string.chip_music),
-                getString(R.string.chip_gaming),
-                getString(R.string.chip_tech),
-                getString(R.string.chip_science),
-                getString(R.string.chip_podcasts)
-            )
+        val titles: List<String> = if (appSurface == APP_YOUTUBE) {
+            if (dynamicYouTubeChips.isNotEmpty()) {
+                dynamicYouTubeChips.map { it.title }
+            } else {
+                listOf(
+                    getString(R.string.chip_all),
+                    getString(R.string.chip_music),
+                    getString(R.string.chip_gaming),
+                    getString(R.string.chip_tech),
+                    getString(R.string.chip_science),
+                    getString(R.string.chip_podcasts)
+                )
+            }
         } else {
             listOf(
                 getString(R.string.chip_all),
@@ -618,7 +628,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             )
         }
 
-        chips.forEachIndexed { idx, title ->
+        titles.forEachIndexed { idx, title ->
             val selected = idx == activeChipIndex
             val chipBg = if (selected) {
                 if (palette.isDark) Color.WHITE else Color.parseColor("#111827")
@@ -644,7 +654,17 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
                 setOnClickListener {
                     activeChipIndex = idx
                     rebuildChips()
-                    if (appSurface == APP_YOUTUBE) loadYouTubeChip(idx) else loadMusicChip(idx, title)
+                    if (appSurface == APP_YOUTUBE) {
+                        loadYouTubeChip(idx)
+                    } else if (idx == 0) {
+                        feedListView.visibility = View.GONE
+                        hubScrollView.visibility = View.VISIBLE
+                        loadMusicShelves(isExplore = false)
+                    } else {
+                        feedListView.visibility = View.VISIBLE
+                        hubScrollView.visibility = View.GONE
+                        loadMusicMoodChip(idx, title)
+                    }
                 }
             }
             chipsRow.addView(chip)
@@ -655,13 +675,35 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         val gen = feedGeneration.incrementAndGet()
         setLoading(true)
         ioExecutor.execute {
-            val items = when (idx) {
-                0 -> InnerTubeClient.fetchYouTubeHome(prefs)
-                1 -> InnerTubeClient.searchYouTube(prefs, "official music video 2026")
-                2 -> InnerTubeClient.searchYouTube(prefs, "gaming highlights gameplay 2026")
-                3 -> InnerTubeClient.searchYouTube(prefs, "teknoloji inceleme yazılım 2026")
-                4 -> InnerTubeClient.searchYouTube(prefs, "bilim uzay belgesel")
-                else -> InnerTubeClient.searchYouTube(prefs, "podcast full episode")
+            if (idx == 0) {
+                val homeRes = InnerTubeClient.fetchYouTubeHomeWithChips(prefs)
+                mainHandler.post {
+                    if (feedGeneration.get() == gen) {
+                        setLoading(false)
+                        if (homeRes.isPersonalized && homeRes.chips.size >= 2) {
+                            dynamicYouTubeChips = homeRes.chips
+                            rebuildChips()
+                        } else if (!homeRes.isPersonalized) {
+                            dynamicYouTubeChips = emptyList()
+                        }
+                        updateFeedItems(homeRes.items, getString(R.string.empty_feed))
+                    }
+                }
+                return@execute
+            }
+
+            val items = if (dynamicYouTubeChips.isNotEmpty() && idx in dynamicYouTubeChips.indices) {
+                val chip = dynamicYouTubeChips[idx]
+                val byChip = InnerTubeClient.fetchYouTubeChipFeed(prefs, chip)
+                byChip.ifEmpty { InnerTubeClient.searchYouTube(prefs, chip.title) }
+            } else {
+                when (idx) {
+                    1 -> InnerTubeClient.searchYouTube(prefs, "official music video 2026")
+                    2 -> InnerTubeClient.searchYouTube(prefs, "gaming highlights gameplay 2026")
+                    3 -> InnerTubeClient.searchYouTube(prefs, "teknoloji inceleme yazılım 2026")
+                    4 -> InnerTubeClient.searchYouTube(prefs, "bilim uzay belgesel")
+                    else -> InnerTubeClient.searchYouTube(prefs, "podcast full episode")
+                }
             }
             mainHandler.post {
                 if (feedGeneration.get() == gen) {
@@ -672,72 +714,196 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         }
     }
 
-    private fun loadMusicChip(idx: Int, label: String) {
+    /**
+     * Renders authentic multi-shelf YouTube Music Home (FEmusic_home) or Explore (FEmusic_explore + Charts).
+     */
+    private fun loadMusicShelves(isExplore: Boolean) {
+        val gen = feedGeneration.incrementAndGet()
+        hubContent.removeAllViews()
+        setLoading(true)
+        ioExecutor.execute {
+            val shelves = if (isExplore) {
+                InnerTubeClient.fetchMusicExploreShelves(prefs)
+            } else {
+                InnerTubeClient.fetchMusicHomeShelves(prefs)
+            }
+            mainHandler.post {
+                if (feedGeneration.get() != gen) return@post
+                setLoading(false)
+                renderMusicShelves(shelves)
+            }
+        }
+    }
+
+    private fun renderMusicShelves(shelves: List<FeedShelf>) {
+        hubContent.removeAllViews()
+        if (shelves.isEmpty()) {
+            emptyLabel.text = getString(R.string.empty_feed)
+            emptyLabel.visibility = View.VISIBLE
+            return
+        }
+        emptyLabel.visibility = View.GONE
+        hubScrollView.scrollTo(0, 0)
+
+        for (shelf in shelves) {
+            if (shelf.items.isEmpty()) continue
+
+            // Authentic YouTube Music section heading
+            hubContent.addView(TextView(this).apply {
+                text = shelf.title
+                textSize = 19f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setTextColor(palette.textPrimary)
+                setPadding(dp(4), dp(14), dp(4), dp(10))
+            })
+
+            if (shelf.isCarousel) {
+                val hScroll = HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
+                    clipToPadding = false
+                }
+                val hRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(dp(2), 0, dp(2), dp(6))
+                }
+                for (item in shelf.items) {
+                    val card = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(dp(140), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            marginEnd = dp(12)
+                        }
+                        background = UiDrawables.clickableCard(Color.TRANSPARENT, Color.TRANSPARENT, palette.ripple, dpF(10f), 0)
+                        setOnClickListener {
+                            onMusicItemTapped(item, shelf.items)
+                        }
+                    }
+                    val art = ImageView(this).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        setBackgroundColor(palette.surfaceElevated)
+                        layoutParams = LinearLayout.LayoutParams(dp(140), dp(140))
+                    }
+                    roundCorners(art, 10f)
+                    ImageLoader.loadInto(art, item.thumbnailUrl)
+                    card.addView(art)
+
+                    card.addView(TextView(this).apply {
+                        text = item.title
+                        textSize = 13.5f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setTextColor(palette.textPrimary)
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(dp(2), dp(6), dp(2), 0)
+                    })
+                    val sub = item.subtitle.ifBlank { item.author }
+                    if (sub.isNotBlank()) {
+                        card.addView(TextView(this).apply {
+                            text = sub
+                            textSize = 11.5f
+                            setTextColor(palette.textSecondary)
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                            setPadding(dp(2), dp(2), dp(2), 0)
+                        })
+                    }
+                    hRow.addView(card)
+                }
+                hScroll.addView(hRow)
+                hubContent.addView(hScroll)
+            } else {
+                // Vertical 56dp rounded-square YouTube Music Song rows (Quick Picks, Top Songs, etc.)
+                for (item in shelf.items.take(12)) {
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(4), dp(7), dp(2), dp(7))
+                        background = UiDrawables.clickableCard(Color.TRANSPARENT, Color.TRANSPARENT, palette.ripple, dpF(8f), 0)
+                        setOnClickListener { onMusicItemTapped(item, shelf.items) }
+                    }
+                    val thumb = ImageView(this).apply {
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        setBackgroundColor(palette.surfaceElevated)
+                        layoutParams = LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginEnd = dp(12) }
+                    }
+                    roundCorners(thumb, 8f)
+                    ImageLoader.loadInto(thumb, item.thumbnailUrl)
+                    row.addView(thumb)
+
+                    val col = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    col.addView(TextView(this).apply {
+                        text = item.title
+                        textSize = 14.5f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setTextColor(palette.textPrimary)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                    col.addView(TextView(this).apply {
+                        text = listOf(item.author, item.durationText).filter { it.isNotBlank() }.joinToString(" • ")
+                            .ifBlank { item.subtitle }
+                        textSize = 12.5f
+                        setTextColor(palette.textSecondary)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        setPadding(0, dp(2), 0, 0)
+                    })
+                    row.addView(col)
+
+                    if (item.videoId.length >= 8) {
+                        row.addView(makeIconButton(R.drawable.ic_more, "More", palette.textSecondary, sizeDp = 36, padDp = 8) {
+                            showItemActionMenu(item.copy(isMusic = true))
+                        })
+                    }
+                    hubContent.addView(row)
+                }
+            }
+        }
+    }
+
+    /**
+     * Plays a direct Music song immediately, OR resolves a personalized Music Mix / Album / Playlist card into tracks!
+     */
+    private fun onMusicItemTapped(item: MediaItem, shelfSiblings: List<MediaItem>) {
+        if (item.videoId.length >= 8) {
+            val playableQueue = shelfSiblings.filter { it.videoId.length >= 8 }.map { it.copy(isMusic = true) }
+            openInPlayer(item.copy(isMusic = true), playableQueue.ifEmpty { null })
+            return
+        }
+        if (item.playlistId.isNotBlank() || item.browseId.isNotBlank()) {
+            Toast.makeText(this, "${item.title} — ${getString(R.string.loading_text)}", Toast.LENGTH_SHORT).show()
+            ioExecutor.execute {
+                val tracks = InnerTubeClient.fetchPlaylistOrMixTracks(prefs, item.browseId, item.playlistId, isMusic = true)
+                mainHandler.post {
+                    if (tracks.isEmpty()) {
+                        Toast.makeText(this, R.string.empty_feed, Toast.LENGTH_SHORT).show()
+                    } else {
+                        openInPlayer(tracks.first().copy(isMusic = true), tracks.map { it.copy(isMusic = true) })
+                    }
+                }
+            }
+        }
+    }
+
+    private fun loadMusicMoodChip(idx: Int, label: String) {
         val gen = feedGeneration.incrementAndGet()
         setLoading(true)
         ioExecutor.execute {
-            val items = when {
-                idx == 0 && musicTab == MUSIC_TAB_EXPLORE -> InnerTubeClient.searchMusic(prefs, "top charts hits 2026")
-                idx == 0 -> InnerTubeClient.fetchMusicHome(prefs)
-                idx == 1 -> InnerTubeClient.searchMusic(prefs, "upbeat energetic hits")
-                idx == 2 -> InnerTubeClient.searchMusic(prefs, "deep focus instrumental study")
-                idx == 3 -> InnerTubeClient.searchMusic(prefs, "chill relax acoustic")
-                idx == 4 -> InnerTubeClient.searchMusic(prefs, "workout gym motivation music")
+            val items = when (idx) {
+                1 -> InnerTubeClient.searchMusic(prefs, "upbeat energetic hits")
+                2 -> InnerTubeClient.searchMusic(prefs, "deep focus instrumental study")
+                3 -> InnerTubeClient.searchMusic(prefs, "chill relax acoustic")
+                4 -> InnerTubeClient.searchMusic(prefs, "workout gym motivation music")
                 else -> InnerTubeClient.searchMusic(prefs, label.ifBlank { "top hits" })
             }
             mainHandler.post {
                 if (feedGeneration.get() == gen) {
                     setLoading(false)
-                    populateMusicCarousel(items.take(8))
                     updateFeedItems(items, getString(R.string.empty_feed))
                 }
             }
-        }
-    }
-
-    private fun populateMusicCarousel(items: List<MediaItem>) {
-        musicCarouselRow.removeAllViews()
-        if (appSurface != APP_MUSIC || items.isEmpty()) {
-            musicCarouselHeader.visibility = View.GONE
-            return
-        }
-        musicCarouselHeader.visibility = View.VISIBLE
-        for (item in items) {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(dp(136), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = dp(12)
-                }
-                background = UiDrawables.clickableCard(Color.TRANSPARENT, Color.TRANSPARENT, palette.ripple, dpF(10f), 0)
-                setOnClickListener {
-                    openInPlayer(item.copy(isMusic = true), feedItems.toList())
-                }
-            }
-            val art = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                setBackgroundColor(palette.surfaceElevated)
-                layoutParams = LinearLayout.LayoutParams(dp(136), dp(136))
-            }
-            ImageLoader.loadInto(art, item.thumbnailUrl)
-            card.addView(art)
-            card.addView(TextView(this).apply {
-                text = item.title
-                textSize = 13f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(palette.textPrimary)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(dp(2), dp(6), dp(2), 0)
-            })
-            card.addView(TextView(this).apply {
-                text = item.author
-                textSize = 11.5f
-                setTextColor(palette.textSecondary)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(dp(2), dp(1), dp(2), 0)
-            })
-            musicCarouselRow.addView(card)
         }
     }
 
@@ -765,7 +931,6 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
                     setPadding(dp(4), dp(4), dp(4), dp(10))
                 })
 
-                // 2-column vertical 9:16 Shorts grid
                 var i = 0
                 while (i < shorts.size) {
                     val row = LinearLayout(this).apply {
@@ -793,15 +958,15 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
     private fun makeShortCard(item: MediaItem, allShorts: List<MediaItem>, index: Int, isLeft: Boolean): FrameLayout {
         val card = FrameLayout(this).apply {
             setBackgroundColor(palette.surfaceElevated)
-            layoutParams = LinearLayout.LayoutParams(0, dp(270), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(268), 1f).apply {
                 if (isLeft) marginEnd = dp(5) else marginStart = dp(5)
             }
             isClickable = true
             isFocusable = true
-            setOnClickListener {
-                openInShortsPlayer(allShorts, index)
-            }
+            setOnClickListener { openInShortsPlayer(allShorts, index) }
         }
+        roundCorners(card, 12f)
+
         val img = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -809,7 +974,6 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         ImageLoader.loadInto(img, item.thumbnailUrl)
         card.addView(img)
 
-        // Bottom gradient scrim
         card.addView(View(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
@@ -911,7 +1075,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         accCard.addView(accText)
         hubContent.addView(accCard)
 
-        // 2. History Horizontal Shelf
+        // 2. Local Recent History Horizontal Shelf
         val history = prefs.getHistory().let { list ->
             if (isMusic) list.filter { it.isMusic }.ifEmpty { list } else list
         }
@@ -927,7 +1091,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             for (item in history.take(15)) {
                 val card = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(dp(148), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(144), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                         marginEnd = dp(10)
                     }
                     setOnClickListener { openInPlayer(item, history) }
@@ -935,8 +1099,9 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
                 val thumb = ImageView(this).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     setBackgroundColor(palette.surfaceElevated)
-                    layoutParams = LinearLayout.LayoutParams(dp(148), if (item.isMusic) dp(120) else dp(84))
+                    layoutParams = LinearLayout.LayoutParams(dp(144), if (item.isMusic) dp(120) else dp(82))
                 }
+                roundCorners(thumb, 8f)
                 ImageLoader.loadInto(thumb, item.thumbnailUrl)
                 card.addView(thumb)
                 card.addView(TextView(this).apply {
@@ -953,12 +1118,67 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             hubContent.addView(hScroll)
         }
 
-        // 3. Favorites & Playlists
+        // 3. Google Account Synced Lists (when signed in!)
+        if (profile.signedIn) {
+            hubContent.addView(makeHubHeader("Google / YouTube", null) {})
+
+            if (isMusic) {
+                hubContent.addView(makePlaylistRow(
+                    title = getString(R.string.library_liked_music),
+                    subtitle = "YouTube Music",
+                    iconRes = R.drawable.ic_favorite,
+                    accent = palette.accentYoutube
+                ) { loadRemoteCollection(getString(R.string.library_liked_music)) { InnerTubeClient.fetchLikedMusic(prefs) } })
+
+                hubContent.addView(makePlaylistRow(
+                    title = getString(R.string.library_music_history),
+                    subtitle = "YouTube Music",
+                    iconRes = R.drawable.ic_music,
+                    accent = palette.accentMusic
+                ) { loadRemoteCollection(getString(R.string.library_music_history)) { InnerTubeClient.fetchMusicHistory(prefs) } })
+
+                hubContent.addView(makePlaylistRow(
+                    title = getString(R.string.library_google_playlists),
+                    subtitle = "YouTube Music",
+                    iconRes = R.drawable.ic_library,
+                    accent = palette.accentShield
+                ) { loadGooglePlaylistsDialog(isMusic = true) })
+            } else {
+                hubContent.addView(makePlaylistRow(
+                    title = getString(R.string.library_liked_videos),
+                    subtitle = "YouTube",
+                    iconRes = R.drawable.ic_favorite,
+                    accent = palette.accentYoutube
+                ) { loadRemoteCollection(getString(R.string.library_liked_videos)) { InnerTubeClient.fetchLikedVideos(prefs) } })
+
+                hubContent.addView(makePlaylistRow(
+                    title = getString(R.string.library_watch_later),
+                    subtitle = "YouTube",
+                    iconRes = R.drawable.ic_library,
+                    accent = palette.accentShield
+                ) { loadRemoteCollection(getString(R.string.library_watch_later)) { InnerTubeClient.fetchWatchLater(prefs) } })
+
+                hubContent.addView(makePlaylistRow(
+                    title = getString(R.string.library_google_history),
+                    subtitle = "YouTube",
+                    iconRes = R.drawable.ic_youtube,
+                    accent = palette.accentMusic
+                ) { loadRemoteCollection(getString(R.string.library_google_history)) { InnerTubeClient.fetchWatchHistory(prefs) } })
+
+                hubContent.addView(makePlaylistRow(
+                    title = getString(R.string.library_google_playlists),
+                    subtitle = "YouTube",
+                    iconRes = R.drawable.ic_library,
+                    accent = palette.accentMusic
+                ) { loadGooglePlaylistsDialog(isMusic = false) })
+            }
+        }
+
+        // 4. Local Favorites & Custom Playlists
         hubContent.addView(makeHubHeader(getString(R.string.sec_playlists), "+ ${getString(R.string.action_new_playlist)}") {
             showCreatePlaylistDialog(null)
         })
 
-        // Built-in Favorites Card
         val favs = prefs.getFavorites()
         hubContent.addView(makePlaylistRow(
             title = getString(R.string.chip_favorites),
@@ -973,33 +1193,6 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             }
         })
 
-        // Google Account Liked Videos / Liked Music (when signed in!)
-        if (profile.signedIn) {
-            hubContent.addView(makePlaylistRow(
-                title = getString(if (isMusic) R.string.library_liked_music else R.string.library_liked_videos),
-                subtitle = "Google Account",
-                iconRes = R.drawable.ic_youtube,
-                accent = palette.accentShield
-            ) {
-                Toast.makeText(this, R.string.loading_text, Toast.LENGTH_SHORT).show()
-                ioExecutor.execute {
-                    val liked = if (isMusic) InnerTubeClient.fetchLikedMusic(prefs) else InnerTubeClient.fetchLikedVideos(prefs)
-                    mainHandler.post {
-                        if (liked.isEmpty()) {
-                            Toast.makeText(this, R.string.empty_feed, Toast.LENGTH_SHORT).show()
-                        } else {
-                            showPlaylistItemsDialog(
-                                getString(if (isMusic) R.string.library_liked_music else R.string.library_liked_videos),
-                                liked,
-                                null
-                            )
-                        }
-                    }
-                }
-            })
-        }
-
-        // Custom User Playlists
         for (pl in prefs.getPlaylists()) {
             hubContent.addView(makePlaylistRow(
                 title = pl.name,
@@ -1012,11 +1205,51 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         }
     }
 
+    private fun loadRemoteCollection(title: String, fetcher: () -> List<MediaItem>) {
+        Toast.makeText(this, R.string.loading_text, Toast.LENGTH_SHORT).show()
+        ioExecutor.execute {
+            val items = fetcher()
+            mainHandler.post {
+                if (items.isEmpty()) {
+                    Toast.makeText(this, R.string.empty_feed, Toast.LENGTH_SHORT).show()
+                } else {
+                    showPlaylistItemsDialog(title, items, null)
+                }
+            }
+        }
+    }
+
+    private fun loadGooglePlaylistsDialog(isMusic: Boolean) {
+        Toast.makeText(this, R.string.loading_text, Toast.LENGTH_SHORT).show()
+        ioExecutor.execute {
+            val lists = InnerTubeClient.fetchGooglePlaylists(prefs, isMusic)
+            mainHandler.post {
+                if (lists.isEmpty()) {
+                    Toast.makeText(this, R.string.empty_feed, Toast.LENGTH_SHORT).show()
+                    return@post
+                }
+                val labels = lists.map {
+                    if (it.subtitle.isNotBlank()) "${it.title}\n${it.subtitle}" else it.title
+                }.toTypedArray()
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.library_google_playlists)
+                    .setItems(labels) { _, which ->
+                        val chosen = lists[which]
+                        loadRemoteCollection(chosen.title) {
+                            InnerTubeClient.fetchPlaylistOrMixTracks(prefs, chosen.browseId, chosen.playlistId, isMusic)
+                        }
+                    }
+                    .setNegativeButton(R.string.action_close, null)
+                    .show()
+            }
+        }
+    }
+
     private fun makeHubHeader(title: String, actionText: String?, onAction: () -> Unit): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(18), dp(4), dp(8))
+            setPadding(dp(4), dp(16), dp(4), dp(8))
             addView(TextView(this@MainActivity).apply {
                 text = title
                 textSize = 17f
@@ -1054,7 +1287,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setPadding(dp(12), dp(11), dp(12), dp(11))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1067,7 +1300,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
                 setColorFilter(accent, PorterDuff.Mode.SRC_IN)
                 setPadding(dp(8), dp(8), dp(8), dp(8))
                 background = UiDrawables.card(palette.surfaceElevated, Color.TRANSPARENT, dpF(10f), 0)
-                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(12) }
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) }
             })
             val col = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1075,7 +1308,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             }
             col.addView(TextView(this@MainActivity).apply {
                 text = title
-                textSize = 15f
+                textSize = 14.5f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(palette.textPrimary)
             })
@@ -1217,7 +1450,6 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
 
         feedListView.visibility = View.VISIBLE
         hubScrollView.visibility = View.GONE
-        musicCarouselHeader.visibility = View.GONE
 
         val gen = feedGeneration.incrementAndGet()
         setLoading(true)
@@ -1260,12 +1492,28 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
     }
 
     private fun buildMiniPlayerBar(): LinearLayout {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(palette.surfaceElevated)
+            visibility = View.GONE
+        }
+
+        // 2dp Live Playback Progress Strip on top edge
+        miniProgressTrack = FrameLayout(this).apply {
+            setBackgroundColor(palette.border)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2))
+        }
+        miniProgressFill = View(this).apply {
+            setBackgroundColor(palette.accentYoutube)
+            layoutParams = FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        miniProgressTrack.addView(miniProgressFill)
+        wrapper.addView(miniProgressTrack)
+
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(palette.surfaceElevated)
             setPadding(dp(10), dp(6), dp(6), dp(6))
-            visibility = View.GONE
             isClickable = true
             isFocusable = true
             setOnClickListener {
@@ -1278,6 +1526,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
             setBackgroundColor(palette.bg)
             layoutParams = LinearLayout.LayoutParams(dp(48), dp(36)).apply { marginEnd = dp(10) }
         }
+        roundCorners(miniThumb, 6f)
         bar.addView(miniThumb)
 
         val textCol = LinearLayout(this).apply {
@@ -1311,7 +1560,8 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         bar.addView(makeIconButton(R.drawable.ic_close, getString(R.string.cd_stop), palette.textSecondary, sizeDp = 34, padDp = 8) {
             NativeMediaPlayerEngine.stopAndRelease()
         })
-        return bar
+        wrapper.addView(bar)
+        return wrapper
     }
 
     private fun openInPlayer(item: MediaItem, queue: List<MediaItem>?, forceAudioOnly: Boolean? = null) {
@@ -1348,14 +1598,30 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
     override fun onSnapshotChanged(snapshot: PlayerSnapshot) {
         val item = snapshot.item
         if (item == null) {
-            miniPlayerBar.visibility = View.GONE
+            miniPlayerWrapper.visibility = View.GONE
             return
         }
-        miniPlayerBar.visibility = View.VISIBLE
+        miniPlayerWrapper.visibility = View.VISIBLE
         miniTitle.text = item.title.ifBlank { item.videoId }
         miniAuthor.text = item.author
         ImageLoader.loadInto(miniThumb, item.thumbnailUrl)
         miniPlayBtn.setImageResource(if (snapshot.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+
+        val fillColor = if (snapshot.isAudioOnly) {
+            if (palette.isDark) Color.WHITE else palette.accentMusic
+        } else {
+            palette.accentYoutube
+        }
+        miniProgressFill.setBackgroundColor(fillColor)
+        val totalW = miniProgressTrack.width
+        if (totalW > 0 && snapshot.durationMs > 0L) {
+            val targetW = ((totalW * snapshot.positionMs) / snapshot.durationMs).toInt().coerceIn(0, totalW)
+            val lp = miniProgressFill.layoutParams
+            if (lp.width != targetW) {
+                lp.width = targetW
+                miniProgressFill.layoutParams = lp
+            }
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?): Boolean {
@@ -1423,11 +1689,6 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         }
     }
 
-    /**
-     * Dual-layout ListView adapter:
-     * - YouTube mode: Full-width 16:9 video feed cards with channel monogram badge, 2-line title, metadata, 3-dot menu
-     * - YouTube Music mode: Authentic 56dp square album art track rows with artist, duration, and 3-dot menu
-     */
     private inner class FeedAdapter : BaseAdapter() {
         override fun getCount(): Int = feedItems.size
         override fun getItem(position: Int): MediaItem = feedItems[position]
@@ -1447,12 +1708,13 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
         private fun bindYouTubeCard(item: MediaItem, convertView: View?): View {
             val holder: YtCardHolder
             val card: LinearLayout
-            val thumbHeight = (resources.displayMetrics.widthPixels * 9f / 16f).toInt().coerceIn(dp(190), dp(260))
+            val thumbWidth = (resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(240))
+            val thumbHeight = (thumbWidth * 9f / 16f).toInt().coerceIn(dp(180), dp(250))
 
             if (convertView == null || convertView.tag !is YtCardHolder) {
                 card = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(0, 0, 0, dp(16))
+                    setPadding(dp(12), dp(2), dp(12), dp(16))
                     setBackgroundColor(palette.bg)
                 }
 
@@ -1460,6 +1722,8 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
                     setBackgroundColor(palette.surfaceElevated)
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, thumbHeight)
                 }
+                roundCorners(thumbFrame, 12f)
+
                 val thumb = ImageView(this@MainActivity).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -1469,7 +1733,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setTextColor(Color.WHITE)
                     setPadding(dp(6), dp(2), dp(6), dp(2))
-                    background = UiDrawables.card(Color.parseColor("#CC000000"), Color.TRANSPARENT, dpF(4f), 0)
+                    background = UiDrawables.card(Color.parseColor("#CC000000"), Color.TRANSPARENT, dpF(5f), 0)
                     layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
                         setMargins(0, 0, dp(8), dp(8))
                     }
@@ -1481,28 +1745,28 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
                 val infoRow = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.TOP
-                    setPadding(dp(12), dp(10), dp(4), dp(2))
+                    setPadding(dp(2), dp(10), 0, dp(2))
                 }
                 val avatar = TextView(this@MainActivity).apply {
                     textSize = 15f
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setTextColor(Color.WHITE)
                     gravity = Gravity.CENTER
-                    layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(12); topMargin = dp(2) }
+                    layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10); topMargin = dp(2) }
                 }
                 val textCol = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.VERTICAL
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
                 val title = TextView(this@MainActivity).apply {
-                    textSize = 15f
+                    textSize = 14.5f
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     setTextColor(palette.textPrimary)
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
                 }
                 val meta = TextView(this@MainActivity).apply {
-                    textSize = 12.5f
+                    textSize = 12f
                     setTextColor(palette.textSecondary)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
@@ -1511,7 +1775,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
                 textCol.addView(title)
                 textCol.addView(meta)
 
-                val moreBtn = makeIconButton(R.drawable.ic_more, "More", palette.textSecondary, sizeDp = 36, padDp = 8) {}
+                val moreBtn = makeIconButton(R.drawable.ic_more, "More", palette.textSecondary, sizeDp = 34, padDp = 7) {}
                 infoRow.addView(avatar)
                 infoRow.addView(textCol)
                 infoRow.addView(moreBtn)
@@ -1548,27 +1812,28 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
                 row = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(16), dp(8), dp(8), dp(8))
+                    setPadding(dp(14), dp(8), dp(6), dp(8))
                     background = UiDrawables.clickableCard(Color.TRANSPARENT, Color.TRANSPARENT, palette.ripple, dpF(8f), 0)
                 }
                 val thumb = ImageView(this@MainActivity).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
                     setBackgroundColor(palette.surfaceElevated)
-                    layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(12) }
+                    layoutParams = LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginEnd = dp(12) }
                 }
+                roundCorners(thumb, 8f)
                 val textCol = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.VERTICAL
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
                 val title = TextView(this@MainActivity).apply {
-                    textSize = 15f
+                    textSize = 14.5f
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     setTextColor(palette.textPrimary)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 }
                 val sub = TextView(this@MainActivity).apply {
-                    textSize = 13f
+                    textSize = 12.5f
                     setTextColor(palette.textSecondary)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
@@ -1576,7 +1841,7 @@ class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
                 }
                 textCol.addView(title)
                 textCol.addView(sub)
-                val moreBtn = makeIconButton(R.drawable.ic_more, "More", palette.textSecondary, sizeDp = 38, padDp = 9) {}
+                val moreBtn = makeIconButton(R.drawable.ic_more, "More", palette.textSecondary, sizeDp = 36, padDp = 8) {}
 
                 row.addView(thumb)
                 row.addView(textCol)

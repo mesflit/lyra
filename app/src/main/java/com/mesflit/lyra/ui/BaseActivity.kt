@@ -99,6 +99,24 @@ abstract class BaseActivity : Activity() {
     protected fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
     protected fun dpF(value: Float): Float = value * resources.displayMetrics.density
 
+    protected fun roundCorners(view: View, radiusDp: Float) {
+        val r = dpF(radiusDp)
+        view.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(v: View, outline: android.graphics.Outline) {
+                outline.setRoundRect(0, 0, v.width, v.height, r)
+            }
+        }
+        view.clipToOutline = true
+    }
+
+    protected fun tintSeekBar(seekBar: android.widget.SeekBar, activeColor: Int, trackColor: Int) {
+        val active = android.content.res.ColorStateList.valueOf(activeColor)
+        val track = android.content.res.ColorStateList.valueOf(trackColor)
+        seekBar.progressTintList = active
+        seekBar.thumbTintList = active
+        seekBar.progressBackgroundTintList = track
+    }
+
     protected fun makeIconButton(
         iconRes: Int,
         contentDesc: String,

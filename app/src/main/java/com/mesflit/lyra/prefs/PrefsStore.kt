@@ -161,6 +161,10 @@ class PrefsStore(context: Context) {
         get() = sp.getString(KEY_ACCOUNT_AVATAR, "") ?: ""
         set(value) = sp.edit().putString(KEY_ACCOUNT_AVATAR, value).apply()
 
+    var brandPageId: String
+        get() = sp.getString(KEY_BRAND_PAGE_ID, "") ?: ""
+        set(value) = sp.edit().putString(KEY_BRAND_PAGE_ID, value.trim()).apply()
+
     var strippedTrackerCookiesCount: Int
         get() = sp.getInt(KEY_STRIPPED_COOKIES, 0)
         set(value) = sp.edit().putInt(KEY_STRIPPED_COOKIES, value).apply()
@@ -189,6 +193,7 @@ class PrefsStore(context: Context) {
             .remove(KEY_ACCOUNT_NAME)
             .remove(KEY_ACCOUNT_HANDLE)
             .remove(KEY_ACCOUNT_AVATAR)
+            .remove(KEY_BRAND_PAGE_ID)
             .remove(KEY_STRIPPED_COOKIES)
             .apply()
     }
@@ -424,6 +429,7 @@ class PrefsStore(context: Context) {
         private const val KEY_ACCOUNT_NAME = "account_name"
         private const val KEY_ACCOUNT_HANDLE = "account_handle"
         private const val KEY_ACCOUNT_AVATAR = "account_avatar"
+        private const val KEY_BRAND_PAGE_ID = "brand_page_id"
         private const val KEY_STRIPPED_COOKIES = "stripped_cookies"
 
         private const val KEY_FAVORITES = "local_favorites"

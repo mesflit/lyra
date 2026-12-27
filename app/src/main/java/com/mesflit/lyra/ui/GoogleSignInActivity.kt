@@ -186,15 +186,24 @@ class GoogleSignInActivity : BaseActivity() {
         if (!landedOnYouTube) return
 
         val cm = CookieManager.getInstance()
+        try {
+            cm.flush()
+        } catch (_: Throwable) {
+        }
         val c1 = cm.getCookie("https://m.youtube.com").orEmpty()
         val c2 = cm.getCookie("https://www.youtube.com").orEmpty()
         val c3 = cm.getCookie("https://music.youtube.com").orEmpty()
-        val combined = listOf(c1, c2, c3).filter { it.isNotBlank() }.joinToString("; ")
+        val c4 = cm.getCookie("https://youtube.com").orEmpty()
+        val combined = listOf(c1, c2, c3, c4).filter { it.isNotBlank() }.joinToString("; ")
 
-        val hasAuth = combined.contains("SAPISID=") ||
+        val hasSapisid = combined.contains("SAPISID=") ||
             combined.contains("__Secure-3PAPISID=") ||
             combined.contains("__Secure-1PAPISID=")
-        if (!hasAuth) return
+        val hasSession = combined.contains("SID=") ||
+            combined.contains("__Secure-3PSID=") ||
+            combined.contains("__Secure-1PSID=")
+        val hasLoginInfo = combined.contains("LOGIN_INFO=")
+        if (!hasSapisid || !hasSession || !hasLoginInfo) return
 
         if (!captureStarted.compareAndSet(false, true)) return
 

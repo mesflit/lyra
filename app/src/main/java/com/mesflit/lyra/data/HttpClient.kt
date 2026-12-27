@@ -31,6 +31,7 @@ object HttpClient {
             instanceFollowRedirects = true
             useCaches = false
             setRequestProperty("Accept-Encoding", "gzip")
+            setRequestProperty("Connection", "keep-alive")
             for ((k, v) in headers) setRequestProperty(k, v)
         }
         return readResponse(conn)
@@ -53,6 +54,7 @@ object HttpClient {
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Accept-Encoding", "gzip")
+            setRequestProperty("Connection", "keep-alive")
             for ((k, v) in headers) setRequestProperty(k, v)
             setFixedLengthStreamingMode(payload.size)
         }
@@ -77,6 +79,7 @@ object HttpClient {
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Accept-Encoding", "gzip")
+            setRequestProperty("Connection", "keep-alive")
             for ((k, v) in headers) setRequestProperty(k, v)
             setFixedLengthStreamingMode(payload.size)
         }
@@ -99,8 +102,12 @@ object HttpClient {
                 ""
             }
             HttpResponse(code, text)
-        } finally {
-            conn.disconnect()
+        } catch (t: Throwable) {
+            try {
+                conn.disconnect()
+            } catch (_: Throwable) {
+            }
+            throw t
         }
     }
 }

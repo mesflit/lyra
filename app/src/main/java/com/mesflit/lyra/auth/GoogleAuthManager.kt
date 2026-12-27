@@ -3,15 +3,16 @@ package com.mesflit.lyra.auth
 import com.mesflit.lyra.data.HttpClient
 import com.mesflit.lyra.model.AccountProfile
 import com.mesflit.lyra.prefs.PrefsStore
+import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URLEncoder
 import java.security.MessageDigest
 
 /**
- * 100% WebView-free Google Account authentication engine.
- * Supports:
- * 1. OAuth 2.0 Device Authorization Flow (opens https://www.google.com/device in system browser).
- * 2. Sanitized Browser Session Import (SAPISIDHASH SHA-1 signing) with automatic tracker/ad cookie stripping.
+ * Google Account authentication manager for YouTube & YouTube Music InnerTube APIs.
+ * - Strips all ad/analytics/tracking cookies while preserving complete Google auth tokens.
+ * - Computes full triple-hash Authorization header (SAPISIDHASH + SAPISID1PHASH + SAPISID3PHASH)
+ *   required by 2025/2026 YouTube WEB & WEB_REMIX personalized browse endpoints.
+ * - Discovers and supports Brand Accounts (context.user.onBehalfOfUser) via account/accounts_list.
  */
 object GoogleAuthManager {
 
@@ -33,28 +34,26 @@ object GoogleAuthManager {
         "__Secure-1PSIDTS",
         "__Secure-3PSIDTS",
         "LOGIN_INFO",
+        "PREF",
         "SOCS"
+    )
+
+    data class BrandChannel(
+        val name: String,
+        val handle: String,
+        val pageId: String, // Empty string for primary personal account
+        val isSelected: Boolean = false
     )
 
     data class SanitizedCookieResult(
         val cookieHeader: String,
         val sapisid: String,
+        val sapisid1p: String,
+        val sapisid3p: String,
         val keptCount: Int,
         val strippedTrackersCount: Int
     )
 
-    data class DeviceCodeSession(
-        val deviceCode: String,
-        val userCode: String,
-        val verificationUrl: String,
-        val intervalSec: Int,
-        val expiresInSec: Int
-    )
-
-    /**
-     * Strips every non-essential, advertising, and analytics cookie from a pasted browser Cookie header,
-     * keeping strictly the minimal Google authentication tokens required for SAPISIDHASH signing.
-     */
     fun sanitizeCookieHeader(rawInput: String): SanitizedCookieResult {
         val cleaned = rawInput
             .replace("\r", "")
@@ -82,25 +81,47 @@ object GoogleAuthManager {
             kept["SOCS"] = "CAESEwgDEgk2ODE3MTY5NjQaAmVuIAEaBgiA_LyaBg"
         }
         val sapisid = kept["SAPISID"] ?: kept["__Secure-3PAPISID"] ?: kept["__Secure-1PAPISID"] ?: ""
+        val sapisid1p = kept["__Secure-1PAPISID"] ?: sapisid
+        val sapisid3p = kept["__Secure-3PAPISID"] ?: sapisid
         val header = kept.entries.joinToString("; ") { "${it.key}=${it.value}" }
-        return SanitizedCookieResult(header, sapisid, kept.size, stripped)
+        return SanitizedCookieResult(header, sapisid, sapisid1p, sapisid3p, kept.size, stripped)
     }
 
-    fun buildSapisidHash(sapisid: String, origin: String): String {
-        val ts = System.currentTimeMillis() / 1000L
-        val digest = MessageDigest.getInstance("SHA-1")
-            .digest("$ts $sapisid $origin".toByteArray(Charsets.UTF_8))
-        val hex = StringBuilder(digest.size * 2)
+    private fun sha1Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-1").digest(input.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(digest.size * 2)
         for (b in digest) {
-            hex.append(Character.forDigit((b.toInt() shr 4) and 0xF, 16))
-            hex.append(Character.forDigit(b.toInt() and 0xF, 16))
+            sb.append(Character.forDigit((b.toInt() shr 4) and 0xF, 16))
+            sb.append(Character.forDigit(b.toInt() and 0xF, 16))
         }
-        return "SAPISIDHASH ${ts}_$hex"
+        return sb.toString()
     }
 
     /**
-     * Builds zero-tracking HTTP headers for InnerTube requests, attaching authenticated headers
-     * only when signed in and otherwise sending strictly the non-tracking SOCS consent cookie.
+     * Builds full triple-hash Authorization header accepted by both www.youtube.com and music.youtube.com.
+     */
+    fun buildFullSapisidAuthorization(
+        sapisid: String,
+        sapisid1p: String,
+        sapisid3p: String,
+        origin: String
+    ): String {
+        val ts = System.currentTimeMillis() / 1000L
+        val parts = ArrayList<String>(3)
+        if (sapisid.isNotBlank()) {
+            parts.add("SAPISIDHASH ${ts}_${sha1Hex("$ts $sapisid $origin")}")
+        }
+        if (sapisid1p.isNotBlank()) {
+            parts.add("SAPISID1PHASH ${ts}_${sha1Hex("$ts $sapisid1p $origin")}")
+        }
+        if (sapisid3p.isNotBlank()) {
+            parts.add("SAPISID3PHASH ${ts}_${sha1Hex("$ts $sapisid3p $origin")}")
+        }
+        return parts.joinToString(" ")
+    }
+
+    /**
+     * Builds zero-tracking InnerTube headers for the given origin (https://www.youtube.com or https://music.youtube.com).
      */
     fun buildAuthHeaders(prefs: PrefsStore, origin: String): MutableMap<String, String> {
         val headers = LinkedHashMap<String, String>()
@@ -108,26 +129,20 @@ object GoogleAuthManager {
         headers["Referer"] = "$origin/"
         headers["X-Origin"] = origin
 
-        when (prefs.authMethod) {
-            PrefsStore.AUTH_COOKIE -> {
-                val cookie = prefs.authCookieHeader
-                val sapisid = prefs.authSapisid
-                if (cookie.isNotBlank() && sapisid.isNotBlank()) {
-                    headers["Cookie"] = cookie
-                    headers["Authorization"] = buildSapisidHash(sapisid, origin)
-                    headers["X-Goog-AuthUser"] = "0"
-                    return headers
+        if (prefs.authMethod == PrefsStore.AUTH_COOKIE) {
+            val cookie = prefs.authCookieHeader
+            val sapisid = prefs.authSapisid
+            if (cookie.isNotBlank() && sapisid.isNotBlank()) {
+                val s1p = extractCookieValue(cookie, "__Secure-1PAPISID").ifBlank { sapisid }
+                val s3p = extractCookieValue(cookie, "__Secure-3PAPISID").ifBlank { sapisid }
+                headers["Cookie"] = cookie
+                headers["Authorization"] = buildFullSapisidAuthorization(sapisid, s1p, s3p, origin)
+                headers["X-Goog-AuthUser"] = "0"
+                val pageId = prefs.brandPageId
+                if (pageId.isNotBlank()) {
+                    headers["X-Goog-PageId"] = pageId
                 }
-            }
-            PrefsStore.AUTH_OAUTH -> {
-                val token = getValidOAuthToken(prefs)
-                if (token.isNotBlank()) {
-                    headers["Authorization"] = "Bearer $token"
-                    if (prefs.strictCookieBlockEnabled) {
-                        headers["Cookie"] = ESSENTIAL_SOCS_COOKIE
-                    }
-                    return headers
-                }
+                return headers
             }
         }
 
@@ -138,8 +153,18 @@ object GoogleAuthManager {
     }
 
     /**
-     * Imports a sanitized browser Cookie session and verifies it live against YouTube's account_menu API.
+     * Attaches context.user.onBehalfOfUser if a Brand Account is active.
      */
+    fun attachUserContext(prefs: PrefsStore, contextObj: JSONObject) {
+        val pageId = prefs.brandPageId
+        if (pageId.isNotBlank()) {
+            contextObj.put("user", JSONObject().apply {
+                put("onBehalfOfUser", pageId)
+                put("lockedSafetyMode", false)
+            })
+        }
+    }
+
     fun importAndVerifyCookieSession(prefs: PrefsStore, rawCookie: String): Result<AccountProfile> {
         val sanitized = sanitizeCookieHeader(rawCookie)
         if (sanitized.sapisid.isBlank()) {
@@ -163,8 +188,10 @@ object GoogleAuthManager {
             "Referer" to "$origin/",
             "X-Origin" to origin,
             "Cookie" to sanitized.cookieHeader,
-            "Authorization" to buildSapisidHash(sanitized.sapisid, origin),
+            "Authorization" to buildFullSapisidAuthorization(sanitized.sapisid, sanitized.sapisid1p, sanitized.sapisid3p, origin),
             "X-Goog-AuthUser" to "0",
+            "X-YouTube-Client-Name" to "1",
+            "X-YouTube-Client-Version" to "2.20250214.01.00",
             "User-Agent" to "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
         )
 
@@ -192,6 +219,18 @@ object GoogleAuthManager {
             if (sanitized.strippedTrackersCount > 0) {
                 prefs.incrementTrackersBlocked(sanitized.strippedTrackersCount.toLong())
             }
+
+            // Auto-detect selected Brand Account channel (if any)
+            val channels = fetchBrandChannels(prefs)
+            val selectedBrand = channels.firstOrNull { it.isSelected && it.pageId.isNotBlank() }
+            if (selectedBrand != null) {
+                prefs.brandPageId = selectedBrand.pageId
+                if (selectedBrand.name.isNotBlank()) prefs.accountDisplayName = selectedBrand.name
+                if (selectedBrand.handle.isNotBlank()) prefs.accountHandle = selectedBrand.handle
+            } else {
+                prefs.brandPageId = ""
+            }
+
             Result.success(prefs.getAccountProfile())
         } catch (t: Throwable) {
             Result.failure(t)
@@ -199,114 +238,87 @@ object GoogleAuthManager {
     }
 
     /**
-     * Initiates Google OAuth 2.0 Device Authorization Grant (RFC 8628) without WebView.
+     * Queries account/accounts_list to discover primary & Brand Account channels under the signed-in Google account.
      */
-    fun startOAuthDeviceFlow(clientId: String): Result<DeviceCodeSession> {
-        if (clientId.isBlank()) {
-            return Result.failure(IllegalArgumentException("OAuth Client ID is required"))
-        }
+    fun fetchBrandChannels(prefs: PrefsStore): List<BrandChannel> {
+        if (prefs.authCookieHeader.isBlank() || prefs.authSapisid.isBlank()) return emptyList()
         return try {
-            val scope = URLEncoder.encode(
-                "https://www.googleapis.com/auth/youtube https://www.googleapis.com/auth/youtube.readonly",
-                "UTF-8"
+            val origin = "https://www.youtube.com"
+            val body = JSONObject().apply {
+                put("context", JSONObject().apply {
+                    put("client", JSONObject().apply {
+                        put("clientName", "WEB")
+                        put("clientVersion", "2.20250214.01.00")
+                        put("hl", "en")
+                        put("gl", "US")
+                    })
+                })
+            }.toString()
+            val headers = buildAuthHeaders(prefs, origin).apply {
+                put("X-YouTube-Client-Name", "1")
+                put("X-YouTube-Client-Version", "2.20250214.01.00")
+                put("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+            }
+            val resp = HttpClient.postJson(
+                "https://www.youtube.com/youtubei/v1/account/accounts_list?prettyPrint=false",
+                body,
+                headers
             )
-            val form = "client_id=${URLEncoder.encode(clientId.trim(), "UTF-8")}&scope=$scope"
-            val resp = HttpClient.postForm("https://oauth2.googleapis.com/device/code", form)
-            val obj = JSONObject(resp.body)
-            if (resp.code !in 200..299) {
-                val err = obj.optString("error_description", obj.optString("error", "HTTP ${resp.code}"))
-                return Result.failure(IllegalStateException(err))
-            }
-            Result.success(
-                DeviceCodeSession(
-                    deviceCode = obj.getString("device_code"),
-                    userCode = obj.getString("user_code"),
-                    verificationUrl = obj.optString("verification_url", "https://www.google.com/device"),
-                    intervalSec = obj.optInt("interval", 5).coerceAtLeast(3),
-                    expiresInSec = obj.optInt("expires_in", 600)
-                )
-            )
-        } catch (t: Throwable) {
-            Result.failure(t)
-        }
-    }
-
-    /**
-     * Polls Google's OAuth 2.0 token endpoint once. Returns:
-     * - "pending" if user hasn't authorized yet
-     * - "ok" if tokens were saved
-     * - error string otherwise
-     */
-    fun pollOAuthDeviceToken(
-        prefs: PrefsStore,
-        clientId: String,
-        clientSecret: String,
-        deviceCode: String
-    ): String {
-        return try {
-            val sb = StringBuilder()
-            sb.append("client_id=").append(URLEncoder.encode(clientId.trim(), "UTF-8"))
-            if (clientSecret.isNotBlank()) {
-                sb.append("&client_secret=").append(URLEncoder.encode(clientSecret.trim(), "UTF-8"))
-            }
-            sb.append("&device_code=").append(URLEncoder.encode(deviceCode, "UTF-8"))
-            sb.append("&grant_type=").append(URLEncoder.encode("urn:ietf:params:oauth:grant-type:device_code", "UTF-8"))
-
-            val resp = HttpClient.postForm("https://oauth2.googleapis.com/token", sb.toString())
-            val obj = JSONObject(resp.body)
-            if (resp.code in 200..299 && obj.has("access_token")) {
-                val access = obj.getString("access_token")
-                val refresh = obj.optString("refresh_token", "")
-                val expiresIn = obj.optLong("expires_in", 3500L)
-                prefs.authMethod = PrefsStore.AUTH_OAUTH
-                prefs.oauthClientId = clientId
-                prefs.oauthClientSecret = clientSecret
-                prefs.oauthAccessToken = access
-                if (refresh.isNotBlank()) prefs.oauthRefreshToken = refresh
-                prefs.oauthExpiresAtMs = System.currentTimeMillis() + (expiresIn - 60L) * 1000L
-                prefs.accountDisplayName = "Google OAuth Account"
-                prefs.accountHandle = "OAuth 2.0 Device Flow"
-                "ok"
-            } else {
-                val err = obj.optString("error", "unknown")
-                if (err == "authorization_pending" || err == "slow_down") "pending" else err
-            }
-        } catch (t: Throwable) {
-            t.message ?: "network_error"
-        }
-    }
-
-    private fun getValidOAuthToken(prefs: PrefsStore): String {
-        val current = prefs.oauthAccessToken
-        if (current.isNotBlank() && System.currentTimeMillis() < prefs.oauthExpiresAtMs) {
-            return current
-        }
-        val refresh = prefs.oauthRefreshToken
-        val clientId = prefs.oauthClientId
-        if (refresh.isBlank() || clientId.isBlank()) return current
-        return try {
-            val sb = StringBuilder()
-            sb.append("client_id=").append(URLEncoder.encode(clientId, "UTF-8"))
-            if (prefs.oauthClientSecret.isNotBlank()) {
-                sb.append("&client_secret=").append(URLEncoder.encode(prefs.oauthClientSecret, "UTF-8"))
-            }
-            sb.append("&refresh_token=").append(URLEncoder.encode(refresh, "UTF-8"))
-            sb.append("&grant_type=refresh_token")
-            val resp = HttpClient.postForm("https://oauth2.googleapis.com/token", sb.toString())
-            if (resp.code in 200..299) {
-                val obj = JSONObject(resp.body)
-                val nextToken = obj.optString("access_token", "")
-                val expiresIn = obj.optLong("expires_in", 3500L)
-                if (nextToken.isNotBlank()) {
-                    prefs.oauthAccessToken = nextToken
-                    prefs.oauthExpiresAtMs = System.currentTimeMillis() + (expiresIn - 60L) * 1000L
-                    return nextToken
+            if (resp.code !in 200..299) return emptyList()
+            val out = ArrayList<BrandChannel>()
+            fun walk(node: Any?, depth: Int) {
+                if (node == null || depth > 22) return
+                when (node) {
+                    is JSONObject -> {
+                        if (node.has("accountItem")) {
+                            val item = node.optJSONObject("accountItem") ?: return
+                            val name = extractText(item.optJSONObject("accountName"))
+                            val handle = extractText(item.optJSONObject("channelHandle"))
+                            val isSel = item.optBoolean("isSelected", false)
+                            var pageId = ""
+                            val tokens = item.optJSONObject("serviceEndpoint")
+                                ?.optJSONObject("selectActiveIdentityEndpoint")
+                                ?.optJSONArray("supportedTokens")
+                            if (tokens != null) {
+                                for (i in 0 until tokens.length()) {
+                                    val pid = tokens.optJSONObject(i)
+                                        ?.optJSONObject("pageIdToken")
+                                        ?.optString("pageId").orEmpty()
+                                    if (pid.isNotBlank()) {
+                                        pageId = pid
+                                        break
+                                    }
+                                }
+                            }
+                            if (name.isNotBlank()) {
+                                out.add(BrandChannel(name, handle, pageId, isSel))
+                            }
+                        } else {
+                            val keys = node.keys()
+                            while (keys.hasNext()) walk(node.opt(keys.next()), depth + 1)
+                        }
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) walk(node.opt(i), depth + 1)
+                    }
                 }
             }
-            current
+            walk(JSONObject(resp.body), 0)
+            out
         } catch (_: Throwable) {
-            current
+            emptyList()
         }
+    }
+
+    private fun extractCookieValue(cookieHeader: String, key: String): String {
+        for (part in cookieHeader.split(";")) {
+            val t = part.trim()
+            val eq = t.indexOf('=')
+            if (eq > 0 && t.substring(0, eq).trim() == key) {
+                return t.substring(eq + 1).trim()
+            }
+        }
+        return ""
     }
 
     private fun parseAccountMenu(json: String): Triple<String, String, String> {
@@ -340,7 +352,7 @@ object GoogleAuthManager {
                     if (found != null) return found
                 }
             }
-            is org.json.JSONArray -> {
+            is JSONArray -> {
                 for (i in 0 until node.length()) {
                     val found = findFirstObjectByKey(node.opt(i), key)
                     if (found != null) return found

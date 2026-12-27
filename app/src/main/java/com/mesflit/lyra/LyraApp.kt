@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import com.mesflit.lyra.data.StreamResolver
 import com.mesflit.lyra.prefs.PrefsStore
 
 class LyraApp : Application() {
@@ -15,6 +16,7 @@ class LyraApp : Application() {
         super.onCreate()
         prefs = PrefsStore(this)
         createNotificationChannel()
+        StreamResolver.warmUp()
     }
 
     private fun createNotificationChannel() {

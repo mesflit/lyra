@@ -30,6 +30,22 @@ object StreamResolver {
         val videoVariants: List<StreamFormat>
     )
 
+    private data class CacheEntry(
+        val streams: ResolvedStreams,
+        val cachedAtMs: Long
+    )
+
+    private const val STREAM_CACHE_TTL_MS = 8 * 60_000L
+    private const val STREAM_CACHE_MAX = 24
+
+    private val streamCache = object : LinkedHashMap<String, CacheEntry>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>?): Boolean {
+            return size > STREAM_CACHE_MAX
+        }
+    }
+
+    private val warmExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+
     private val defaultFallbackInstances = listOf(
         "https://api.piped.private.coffee",
         "https://inv.nadeko.net",
@@ -41,6 +57,63 @@ object StreamResolver {
 
     @Volatile
     private var visitorFetchedAtMs: Long = 0L
+
+    fun warmUp() {
+        warmExecutor.execute {
+            getFreshVisitorData()
+        }
+    }
+
+    fun getVisitorDataCached(): String = cachedVisitorData
+
+    private fun getCachedStreams(videoId: String, skipSources: Set<String>, requireParsedHls: Boolean): ResolvedStreams? {
+        val entry = synchronized(streamCache) { streamCache[videoId] } ?: return null
+        if (System.currentTimeMillis() - entry.cachedAtMs > STREAM_CACHE_TTL_MS) {
+            synchronized(streamCache) { streamCache.remove(videoId) }
+            return null
+        }
+        if (skipSources.contains(entry.streams.sourceName)) return null
+        if (requireParsedHls && !entry.streams.hlsUrl.isNullOrBlank() && entry.streams.videoFormats.isEmpty()) {
+            return enrichHlsVariants(entry.streams)
+        }
+        return entry.streams
+    }
+
+    private fun putCachedStreams(streams: ResolvedStreams) {
+        synchronized(streamCache) {
+            streamCache[streams.videoId] = CacheEntry(streams, System.currentTimeMillis())
+        }
+    }
+
+    fun preResolveAsync(prefs: PrefsStore, videoId: String, preferMusic: Boolean) {
+        if (videoId.length < 8) return
+        val existing = synchronized(streamCache) { streamCache[videoId] }
+        if (existing != null && System.currentTimeMillis() - existing.cachedAtMs < STREAM_CACHE_TTL_MS) return
+        warmExecutor.execute {
+            resolve(prefs, videoId, preferMusic = preferMusic, skipSources = emptySet(), parseHlsNow = true)
+        }
+    }
+
+    /**
+     * Parses HLS master manifest variants + pure AAC audio URL in background and updates the LRU cache.
+     */
+    fun enrichHlsVariants(streams: ResolvedStreams): ResolvedStreams {
+        val hlsUrl = streams.hlsUrl ?: return streams
+        if (streams.videoFormats.isNotEmpty() && !streams.hlsAudioUrl.isNullOrBlank()) return streams
+        val parsed = parseMasterHls(hlsUrl, streams.userAgent)
+        if (parsed.videoVariants.isEmpty() && parsed.audioUri.isNullOrBlank()) return streams
+        val merged = (streams.videoFormats + parsed.videoVariants)
+            .groupBy { it.qualityLabel }
+            .values
+            .map { group -> group.maxBy { it.bitrate } }
+            .sortedByDescending { it.height * 10_000 + (it.bitrate / 1000) }
+        val updated = streams.copy(
+            hlsAudioUrl = parsed.audioUri ?: streams.hlsAudioUrl,
+            videoFormats = merged
+        )
+        putCachedStreams(updated)
+        return updated
+    }
 
     private val profiles: List<ClientProfile> = listOf(
         ClientProfile(
@@ -159,15 +232,25 @@ object StreamResolver {
         prefs: PrefsStore,
         videoId: String,
         preferMusic: Boolean,
-        skipSources: Set<String> = emptySet()
+        skipSources: Set<String> = emptySet(),
+        parseHlsNow: Boolean = true
     ): Result<ResolvedStreams> {
+        if (skipSources.isEmpty()) {
+            getCachedStreams(videoId, skipSources, requireParsedHls = parseHlsNow)?.let {
+                return Result.success(it)
+            }
+        }
+
         val visitorData = getFreshVisitorData()
         var lastError = "Unable to resolve playable stream"
 
         for (profile in profiles) {
             if (skipSources.contains(profile.name)) continue
-            val resolved = tryInnerTubeProfile(prefs, videoId, profile, visitorData)
-            if (resolved.isSuccess) return resolved
+            val resolved = tryInnerTubeProfile(prefs, videoId, profile, visitorData, parseHlsNow)
+            if (resolved.isSuccess) {
+                resolved.getOrNull()?.let { putCachedStreams(it) }
+                return resolved
+            }
             lastError = resolved.exceptionOrNull()?.message ?: lastError
         }
 
@@ -179,7 +262,10 @@ object StreamResolver {
             val tag = "Fallback:$base"
             if (skipSources.contains(tag)) continue
             val resolved = tryFallbackInstance(base, videoId)
-            if (resolved != null) return Result.success(resolved)
+            if (resolved != null) {
+                putCachedStreams(resolved)
+                return Result.success(resolved)
+            }
         }
 
         return Result.failure(IllegalStateException(lastError))
@@ -196,7 +282,7 @@ object StreamResolver {
                 headers = mapOf(
                     "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
                 ),
-                timeoutMs = 6000
+                timeoutMs = 5000
             )
             if (resp.code == 200 && resp.body.isNotBlank()) {
                 val cleaned = resp.body.removePrefix(")]}'").trim()
@@ -222,7 +308,8 @@ object StreamResolver {
         prefs: PrefsStore,
         videoId: String,
         profile: ClientProfile,
-        visitorData: String
+        visitorData: String,
+        parseHlsNow: Boolean
     ): Result<ResolvedStreams> {
         return try {
             val body = JSONObject().apply {
@@ -244,7 +331,7 @@ object StreamResolver {
             headers["X-YouTube-Client-Version"] = profile.clientVersion
             if (visitorData.isNotBlank()) headers["X-Goog-Visitor-Id"] = visitorData
 
-            val resp = HttpClient.postJson(profile.endpoint, body, headers, timeoutMs = 9000)
+            val resp = HttpClient.postJson(profile.endpoint, body, headers, timeoutMs = 8000)
             if (resp.code !in 200..299) {
                 return Result.failure(IllegalStateException("${profile.name}: HTTP ${resp.code}"))
             }
@@ -270,7 +357,7 @@ object StreamResolver {
             val audioFormats = ArrayList<StreamFormat>()
             var hlsAudioUrl: String? = null
 
-            if (hlsUrl != null) {
+            if (hlsUrl != null && parseHlsNow) {
                 val parsed = parseMasterHls(hlsUrl, profile.userAgent)
                 hlsAudioUrl = parsed.audioUri
                 videoFormats.addAll(parsed.videoVariants)

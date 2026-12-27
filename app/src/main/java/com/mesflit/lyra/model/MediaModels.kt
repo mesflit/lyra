@@ -8,7 +8,36 @@ data class MediaItem(
     val durationText: String = "",
     val thumbnailUrl: String = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
     val isMusic: Boolean = false,
-    val isShort: Boolean = false
+    val isShort: Boolean = false,
+    val playlistId: String = "",
+    val browseId: String = ""
+)
+
+data class FeedChip(
+    val title: String,
+    val continuation: String = "",
+    val browseId: String = "",
+    val params: String = ""
+)
+
+data class FeedShelf(
+    val title: String,
+    val items: List<MediaItem>,
+    val isCarousel: Boolean = true
+)
+
+data class YouTubeHomeResult(
+    val items: List<MediaItem>,
+    val chips: List<FeedChip> = emptyList(),
+    val isPersonalized: Boolean = false
+)
+
+data class RemotePlaylist(
+    val title: String,
+    val subtitle: String = "",
+    val browseId: String = "",
+    val playlistId: String = "",
+    val thumbnailUrl: String = ""
 )
 
 data class UserPlaylist(

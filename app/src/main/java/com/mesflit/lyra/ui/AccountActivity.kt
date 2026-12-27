@@ -107,6 +107,38 @@ class AccountActivity : BaseActivity() {
         statusCard.addView(signInBtn)
 
         if (profile.signedIn) {
+            val brandBtn = makeButton(getString(R.string.account_switch_channel), palette.accentMusic) {
+                Toast.makeText(this, R.string.loading_text, Toast.LENGTH_SHORT).show()
+                ioExecutor.execute {
+                    val channels = GoogleAuthManager.fetchBrandChannels(prefs)
+                    mainHandler.post {
+                        if (channels.isEmpty()) {
+                            Toast.makeText(this, R.string.account_no_extra_channels, Toast.LENGTH_SHORT).show()
+                        } else {
+                            val labels = channels.map { ch ->
+                                val tag = if (ch.pageId == prefs.brandPageId) " ✓" else ""
+                                val sub = if (ch.handle.isNotBlank()) " (${ch.handle})" else ""
+                                "${ch.name}$sub$tag"
+                            }.toTypedArray()
+                            android.app.AlertDialog.Builder(this)
+                                .setTitle(R.string.account_switch_channel)
+                                .setItems(labels) { _, which ->
+                                    val chosen = channels[which]
+                                    prefs.brandPageId = chosen.pageId
+                                    if (chosen.name.isNotBlank()) prefs.accountDisplayName = chosen.name
+                                    if (chosen.handle.isNotBlank()) prefs.accountHandle = chosen.handle
+                                    Toast.makeText(this, chosen.name, Toast.LENGTH_SHORT).show()
+                                    render()
+                                }
+                                .setNegativeButton(R.string.action_cancel, null)
+                                .show()
+                        }
+                    }
+                }
+            }
+            (brandBtn.layoutParams as LinearLayout.LayoutParams).topMargin = dp(10)
+            statusCard.addView(brandBtn)
+
             val signOutBtn = makeButton(getString(R.string.account_sign_out), palette.danger) {
                 prefs.clearAccount()
                 Toast.makeText(this, R.string.toast_signed_out, Toast.LENGTH_SHORT).show()

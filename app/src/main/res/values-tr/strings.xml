@@ -38,9 +38,15 @@
     <string name="playlist_name_hint">Oynatma listesi adı</string>
     <string name="toast_added_to_playlist">%1$s listesine eklendi</string>
     <string name="items_count">öğe</string>
-    <string name="library_signin_prompt">Abonelik ve beğenilenleri görmek için giriş yapın</string>
+    <string name="library_signin_prompt">Abonelik, geçmiş ve beğenilenleri görmek için giriş yapın</string>
     <string name="library_liked_videos">Beğenilen Videolar</string>
     <string name="library_liked_music">Beğenilen Müzikler</string>
+    <string name="library_watch_later">Daha Sonra İzle</string>
+    <string name="library_google_history">YouTube İzleme Geçmişi</string>
+    <string name="library_music_history">Müzik Dinleme Geçmişi</string>
+    <string name="library_google_playlists">YouTube Oynatma Listelerin</string>
+    <string name="account_switch_channel">Kanal / Marka Hesabı Seç</string>
+    <string name="account_no_extra_channels">Ana Google kanalı kullanılıyor</string>
     <string name="loading_text">Yükleniyor…</string>
 
     <string name="empty_feed">Henüz içerik yok. Bir kategori seçin veya arama yapın.</string>

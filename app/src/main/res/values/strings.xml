@@ -38,9 +38,15 @@
     <string name="playlist_name_hint">Playlist name</string>
     <string name="toast_added_to_playlist">Added to %1$s</string>
     <string name="items_count">items</string>
-    <string name="library_signin_prompt">Sign in to sync Subscriptions &amp; Liked videos</string>
+    <string name="library_signin_prompt">Sign in to sync Subscriptions, History &amp; Liked items</string>
     <string name="library_liked_videos">Liked Videos</string>
     <string name="library_liked_music">Liked Music</string>
+    <string name="library_watch_later">Watch Later</string>
+    <string name="library_google_history">YouTube Watch History</string>
+    <string name="library_music_history">Music Listening History</string>
+    <string name="library_google_playlists">Your YouTube Playlists</string>
+    <string name="account_switch_channel">Switch YouTube Channel / Brand Account</string>
+    <string name="account_no_extra_channels">Using primary Google channel</string>
     <string name="loading_text">Loading…</string>
 
     <string name="empty_feed">No videos loaded. Pull a category or search above.</string>

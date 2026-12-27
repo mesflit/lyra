@@ -1,7 +1,11 @@
 package com.mesflit.lyra.data
 
 import com.mesflit.lyra.auth.GoogleAuthManager
+import com.mesflit.lyra.model.FeedChip
+import com.mesflit.lyra.model.FeedShelf
 import com.mesflit.lyra.model.MediaItem
+import com.mesflit.lyra.model.RemotePlaylist
+import com.mesflit.lyra.model.YouTubeHomeResult
 import com.mesflit.lyra.prefs.PrefsStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -10,12 +14,18 @@ import java.util.Locale
 
 /**
  * Direct Zero-WebView InnerTube API client for YouTube (WEB) and YouTube Music (WEB_REMIX).
- * Discards all ad/promoted renderers at parse time so zero ads ever reach the UI or player.
+ * - Sends full authenticated YouTube/YTM headers (X-YouTube-Client-Name, X-YouTube-Client-Version,
+ *   X-Goog-Visitor-Id, triple-hash SAPISIDHASH, X-Goog-AuthUser, X-Goog-PageId + onBehalfOfUser)
+ *   so signed-in users get their real personalized YouTube & YouTube Music feeds, shelves,
+ *   history, Watch Later, Liked items, Subscriptions, and Playlists.
+ * - Discards all ad/promoted renderers at parse time so zero ads ever reach the UI or player.
  */
 object InnerTubeClient {
 
     private const val YT_ORIGIN = "https://www.youtube.com"
     private const val YTM_ORIGIN = "https://music.youtube.com"
+    private const val YT_CLIENT_VERSION = "2.20250214.01.00"
+    private const val YTM_CLIENT_VERSION = "1.20250214.01.00"
     private const val USER_AGENT =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -35,16 +45,45 @@ object InnerTubeClient {
         "merchandiseShelfRenderer"
     )
 
-    fun fetchYouTubeHome(prefs: PrefsStore): List<MediaItem> {
+    // -------------------- YouTube Feeds --------------------
+
+    fun fetchYouTubeHomeWithChips(prefs: PrefsStore): YouTubeHomeResult {
         val signedIn = prefs.getAccountProfile().signedIn
         if (signedIn) {
-            val home = browseYouTube(prefs, "FEwhat_to_watch")
-            if (home.isNotEmpty()) return home
+            val raw = browseYouTubeRaw(prefs, "FEwhat_to_watch")
+            if (!raw.isNullOrBlank()) {
+                val items = parseYouTubeItems(raw, prefs)
+                val chips = parseYouTubeChips(raw)
+                if (items.isNotEmpty()) {
+                    return YouTubeHomeResult(items = items, chips = chips, isPersonalized = true)
+                }
+            }
         }
         // Guest discovery feed (popular curated queries by device locale)
         val lang = Locale.getDefault().language
         val query = if (lang == "tr") "popüler müzik belgesel teknoloji 2026" else "trending music documentary science 2026"
-        return searchYouTube(prefs, query)
+        return YouTubeHomeResult(items = searchYouTube(prefs, query), chips = emptyList(), isPersonalized = false)
+    }
+
+    fun fetchYouTubeHome(prefs: PrefsStore): List<MediaItem> = fetchYouTubeHomeWithChips(prefs).items
+
+    fun fetchYouTubeChipFeed(prefs: PrefsStore, chip: FeedChip): List<MediaItem> {
+        return try {
+            val body = JSONObject().apply {
+                put("context", webContext(prefs))
+                if (chip.continuation.isNotBlank()) {
+                    put("continuation", chip.continuation)
+                } else {
+                    put("browseId", chip.browseId.ifBlank { "FEwhat_to_watch" })
+                    if (chip.params.isNotBlank()) put("params", chip.params)
+                }
+            }.toString()
+            val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/browse?prettyPrint=false", body, ytHeaders(prefs))
+            if (resp.code !in 200..299) return emptyList()
+            parseYouTubeItems(resp.body, prefs)
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
 
     fun fetchSubscriptions(prefs: PrefsStore): List<MediaItem> {
@@ -52,14 +91,19 @@ object InnerTubeClient {
         return browseYouTube(prefs, "FEsubscriptions")
     }
 
+    fun fetchWatchHistory(prefs: PrefsStore): List<MediaItem> {
+        if (!prefs.getAccountProfile().signedIn) return emptyList()
+        return browseYouTube(prefs, "FEhistory")
+    }
+
+    fun fetchWatchLater(prefs: PrefsStore): List<MediaItem> {
+        if (!prefs.getAccountProfile().signedIn) return emptyList()
+        return browseYouTube(prefs, "VLWL")
+    }
+
     fun fetchLikedVideos(prefs: PrefsStore): List<MediaItem> {
         if (!prefs.getAccountProfile().signedIn) return emptyList()
         return browseYouTube(prefs, "VLLL")
-    }
-
-    fun fetchLikedMusic(prefs: PrefsStore): List<MediaItem> {
-        if (!prefs.getAccountProfile().signedIn) return emptyList()
-        return browseMusic(prefs, "VLLM")
     }
 
     fun fetchShorts(prefs: PrefsStore): List<MediaItem> {
@@ -67,19 +111,408 @@ object InnerTubeClient {
             val lang = Locale.getDefault().language
             val query = if (lang == "tr") "#shorts popüler" else "#shorts trending"
             val body = JSONObject().apply {
-                put("context", webContext())
+                put("context", webContext(prefs))
                 put("query", query)
                 put("params", "EgIYAQ%3D%3D")
             }.toString()
-            val headers = GoogleAuthManager.buildAuthHeaders(prefs, YT_ORIGIN).apply {
-                put("User-Agent", USER_AGENT)
-            }
-            val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/search?prettyPrint=false", body, headers)
+            val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/search?prettyPrint=false", body, ytHeaders(prefs))
             if (resp.code !in 200..299) return emptyList()
             parseShortsItems(resp.body)
         } catch (_: Throwable) {
             emptyList()
         }
+    }
+
+    // -------------------- YouTube Music Feeds (Real Multi-Shelf) --------------------
+
+    /**
+     * Calls FEmusic_home FIRST so signed-in users receive their authentic personalized
+     * YouTube Music Home shelves ("Listen again", "Quick picks", "Mixed for you", etc.).
+     */
+    fun fetchMusicHomeShelves(prefs: PrefsStore): List<FeedShelf> {
+        val out = ArrayList<FeedShelf>()
+        val rawHome = browseMusicRaw(prefs, "FEmusic_home")
+        if (!rawHome.isNullOrBlank()) {
+            out.addAll(parseMusicShelves(rawHome, prefs))
+            // Signed-in FEmusic_home often puts additional personalized shelves in the first continuation
+            if (prefs.getAccountProfile().signedIn && out.size < 5) {
+                extractFirstContinuation(rawHome)?.let { token ->
+                    val contRaw = browseMusicContinuationRaw(prefs, token)
+                    if (!contRaw.isNullOrBlank()) {
+                        out.addAll(parseMusicShelves(contRaw, prefs))
+                    }
+                }
+            }
+        }
+        // In guest mode or brand-new accounts where FEmusic_home has < 3 shelves, append Explore shelves
+        if (out.size < 3) {
+            val rawExplore = browseMusicRaw(prefs, "FEmusic_explore")
+            if (!rawExplore.isNullOrBlank()) {
+                val existingTitles = out.map { it.title }.toHashSet()
+                for (shelf in parseMusicShelves(rawExplore, prefs)) {
+                    if (existingTitles.add(shelf.title)) out.add(shelf)
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            val fallback = searchMusic(prefs, "top hits 2026")
+            if (fallback.isNotEmpty()) out.add(FeedShelf("Top Hits", fallback, isCarousel = false))
+        }
+        return out
+    }
+
+    private fun browseMusicContinuationRaw(prefs: PrefsStore, continuation: String): String? {
+        return try {
+            val body = JSONObject().apply {
+                put("context", musicContext(prefs))
+                put("continuation", continuation)
+            }.toString()
+            val resp = HttpClient.postJson("$YTM_ORIGIN/youtubei/v1/browse?prettyPrint=false", body, ytmHeaders(prefs))
+            if (resp.code in 200..299) resp.body else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun extractFirstContinuation(jsonStr: String): String? {
+        var found: String? = null
+        fun walk(node: Any?, depth: Int) {
+            if (found != null || node == null || depth > 16) return
+            when (node) {
+                is JSONObject -> {
+                    val next = node.optJSONObject("nextContinuationData")?.optString("continuation").orEmpty()
+                    if (next.length > 10) {
+                        found = next
+                        return
+                    }
+                    val keys = node.keys()
+                    while (keys.hasNext()) walk(node.opt(keys.next()), depth + 1)
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) walk(node.opt(i), depth + 1)
+                }
+            }
+        }
+        try {
+            walk(JSONObject(jsonStr), 0)
+        } catch (_: Throwable) {
+        }
+        return found
+    }
+
+    fun fetchMusicExploreShelves(prefs: PrefsStore): List<FeedShelf> {
+        val out = ArrayList<FeedShelf>()
+        val rawExplore = browseMusicRaw(prefs, "FEmusic_explore")
+        if (!rawExplore.isNullOrBlank()) {
+            out.addAll(parseMusicShelves(rawExplore, prefs))
+        }
+        if (out.size < 2) {
+            val rawCharts = browseMusicRaw(prefs, "FEmusic_charts")
+            if (!rawCharts.isNullOrBlank()) {
+                out.addAll(parseMusicShelves(rawCharts, prefs))
+            }
+        }
+        if (out.isEmpty()) {
+            val fallback = searchMusic(prefs, "top charts hits 2026")
+            if (fallback.isNotEmpty()) out.add(FeedShelf("Charts", fallback, isCarousel = false))
+        }
+        return out
+    }
+
+    fun fetchMusicHome(prefs: PrefsStore): List<MediaItem> {
+        val shelves = fetchMusicHomeShelves(prefs)
+        val out = ArrayList<MediaItem>()
+        val seen = HashSet<String>()
+        for (shelf in shelves) {
+            for (item in shelf.items) {
+                val key = item.videoId.ifBlank { item.playlistId.ifBlank { item.browseId } }
+                if (key.isNotBlank() && seen.add(key)) out.add(item)
+            }
+        }
+        return out
+    }
+
+    fun fetchLikedMusic(prefs: PrefsStore): List<MediaItem> {
+        if (!prefs.getAccountProfile().signedIn) return emptyList()
+        return browseMusic(prefs, "VLLM")
+    }
+
+    fun fetchMusicHistory(prefs: PrefsStore): List<MediaItem> {
+        if (!prefs.getAccountProfile().signedIn) return emptyList()
+        return browseMusic(prefs, "FEmusic_history")
+    }
+
+    fun fetchGooglePlaylists(prefs: PrefsStore, isMusic: Boolean): List<RemotePlaylist> {
+        if (!prefs.getAccountProfile().signedIn) return emptyList()
+        return try {
+            val raw = if (isMusic) {
+                browseMusicRaw(prefs, "FEmusic_liked_playlists")
+            } else {
+                browseYouTubeRaw(prefs, "FEplaylist_aggregation")
+                    ?.takeIf { it.length > 200 }
+                    ?: browseYouTubeRaw(prefs, "FElibrary")
+            } ?: return emptyList()
+            parseRemotePlaylists(raw)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /**
+     * Resolves a Music Mix, Album, or Playlist card (with browseId or playlistId) into playable tracks.
+     */
+    fun fetchPlaylistOrMixTracks(
+        prefs: PrefsStore,
+        browseId: String,
+        playlistId: String,
+        isMusic: Boolean
+    ): List<MediaItem> {
+        return try {
+            if (isMusic) {
+                if (browseId.isNotBlank()) {
+                    val items = browseMusic(prefs, browseId).filter { it.videoId.length >= 8 }
+                    if (items.isNotEmpty()) return items
+                }
+                if (playlistId.isNotBlank()) {
+                    // Try VL browse first, then radio/next endpoint for RDAM/Mix playlists
+                    if (!playlistId.startsWith("RD")) {
+                        val vl = if (playlistId.startsWith("VL")) playlistId else "VL$playlistId"
+                        val items = browseMusic(prefs, vl).filter { it.videoId.length >= 8 }
+                        if (items.isNotEmpty()) return items
+                    }
+                    val body = JSONObject().apply {
+                        put("context", musicContext(prefs))
+                        put("playlistId", playlistId)
+                        put("isAudioOnly", true)
+                    }.toString()
+                    val resp = HttpClient.postJson("$YTM_ORIGIN/youtubei/v1/next?prettyPrint=false", body, ytmHeaders(prefs))
+                    if (resp.code in 200..299) {
+                        val radio = parseRadioPanel(resp.body)
+                        if (radio.isNotEmpty()) return radio
+                    }
+                }
+            } else {
+                val targetBrowse = when {
+                    browseId.isNotBlank() -> browseId
+                    playlistId.isNotBlank() -> if (playlistId.startsWith("VL")) playlistId else "VL$playlistId"
+                    else -> ""
+                }
+                if (targetBrowse.isNotBlank()) {
+                    return browseYouTube(prefs, targetBrowse)
+                }
+            }
+            emptyList()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    // -------------------- Search & Suggestions & Up Next --------------------
+
+    fun searchYouTube(prefs: PrefsStore, query: String): List<MediaItem> {
+        if (query.isBlank()) return emptyList()
+        return try {
+            val body = JSONObject().apply {
+                put("context", webContext(prefs))
+                put("query", query.trim())
+            }.toString()
+            val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/search?prettyPrint=false", body, ytHeaders(prefs))
+            if (resp.code !in 200..299) return emptyList()
+            parseYouTubeItems(resp.body, prefs)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun searchMusic(prefs: PrefsStore, query: String): List<MediaItem> {
+        if (query.isBlank()) return emptyList()
+        return try {
+            val body = JSONObject().apply {
+                put("context", musicContext(prefs))
+                put("query", query.trim())
+            }.toString()
+            val resp = HttpClient.postJson("$YTM_ORIGIN/youtubei/v1/search?prettyPrint=false", body, ytmHeaders(prefs))
+            if (resp.code !in 200..299) return emptyList()
+            parseMusicItems(resp.body, prefs).filter { it.videoId.length >= 8 }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun fetchSuggestions(query: String): List<String> {
+        if (query.trim().length < 2) return emptyList()
+        return try {
+            val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+            val url = "https://suggestqueries-clients6.google.com/complete/search?client=firefox&ds=yt&q=$encoded"
+            val resp = HttpClient.get(url, mapOf("User-Agent" to USER_AGENT), timeoutMs = 4000)
+            if (resp.code != 200) return emptyList()
+            val root = JSONArray(resp.body)
+            val suggestions = root.optJSONArray(1) ?: return emptyList()
+            val out = ArrayList<String>(suggestions.length().coerceAtMost(8))
+            for (i in 0 until suggestions.length().coerceAtMost(8)) {
+                val s = suggestions.optString(i)
+                if (s.isNotBlank()) out.add(s)
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun fetchUpNext(prefs: PrefsStore, videoId: String, isMusic: Boolean): List<MediaItem> {
+        if (videoId.isBlank()) return emptyList()
+        return try {
+            if (isMusic) {
+                val body = JSONObject().apply {
+                    put("context", musicContext(prefs))
+                    put("videoId", videoId)
+                    put("playlistId", "RDAMVM$videoId")
+                    put("isAudioOnly", true)
+                }.toString()
+                val resp = HttpClient.postJson("$YTM_ORIGIN/youtubei/v1/next?prettyPrint=false", body, ytmHeaders(prefs))
+                if (resp.code !in 200..299) return emptyList()
+                parseRadioPanel(resp.body)
+            } else {
+                val body = JSONObject().apply {
+                    put("context", webContext(prefs))
+                    put("videoId", videoId)
+                }.toString()
+                val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/next?prettyPrint=false", body, ytHeaders(prefs))
+                if (resp.code !in 200..299) return emptyList()
+                parseYouTubeItems(resp.body, prefs).filter { it.videoId != videoId }
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    // -------------------- Low-level Browse & Auth Context Helpers --------------------
+
+    private fun ytHeaders(prefs: PrefsStore): MutableMap<String, String> {
+        val headers = GoogleAuthManager.buildAuthHeaders(prefs, YT_ORIGIN)
+        headers["User-Agent"] = USER_AGENT
+        headers["X-YouTube-Client-Name"] = "1"
+        headers["X-YouTube-Client-Version"] = YT_CLIENT_VERSION
+        val vd = StreamResolver.getVisitorDataCached()
+        if (vd.isNotBlank()) headers["X-Goog-Visitor-Id"] = vd
+        return headers
+    }
+
+    private fun ytmHeaders(prefs: PrefsStore): MutableMap<String, String> {
+        val headers = GoogleAuthManager.buildAuthHeaders(prefs, YTM_ORIGIN)
+        headers["User-Agent"] = USER_AGENT
+        headers["X-YouTube-Client-Name"] = "67"
+        headers["X-YouTube-Client-Version"] = YTM_CLIENT_VERSION
+        val vd = StreamResolver.getVisitorDataCached()
+        if (vd.isNotBlank()) headers["X-Goog-Visitor-Id"] = vd
+        return headers
+    }
+
+    private fun browseYouTubeRaw(prefs: PrefsStore, browseId: String): String? {
+        return try {
+            val body = JSONObject().apply {
+                put("context", webContext(prefs))
+                put("browseId", browseId)
+            }.toString()
+            val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/browse?prettyPrint=false", body, ytHeaders(prefs))
+            if (resp.code in 200..299) resp.body else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun browseMusicRaw(prefs: PrefsStore, browseId: String): String? {
+        return try {
+            val body = JSONObject().apply {
+                put("context", musicContext(prefs))
+                put("browseId", browseId)
+            }.toString()
+            val resp = HttpClient.postJson("$YTM_ORIGIN/youtubei/v1/browse?prettyPrint=false", body, ytmHeaders(prefs))
+            if (resp.code in 200..299) resp.body else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun browseYouTube(prefs: PrefsStore, browseId: String): List<MediaItem> {
+        val raw = browseYouTubeRaw(prefs, browseId) ?: return emptyList()
+        return parseYouTubeItems(raw, prefs)
+    }
+
+    private fun browseMusic(prefs: PrefsStore, browseId: String): List<MediaItem> {
+        val raw = browseMusicRaw(prefs, browseId) ?: return emptyList()
+        return parseMusicItems(raw, prefs)
+    }
+
+    private fun webContext(prefs: PrefsStore): JSONObject {
+        val locale = Locale.getDefault()
+        val vd = StreamResolver.getVisitorDataCached()
+        return JSONObject().apply {
+            put("client", JSONObject().apply {
+                put("clientName", "WEB")
+                put("clientVersion", YT_CLIENT_VERSION)
+                put("hl", locale.language.ifBlank { "en" })
+                put("gl", locale.country.ifBlank { "US" })
+                if (vd.isNotBlank()) put("visitorData", vd)
+            })
+            GoogleAuthManager.attachUserContext(prefs, this)
+        }
+    }
+
+    private fun musicContext(prefs: PrefsStore): JSONObject {
+        val locale = Locale.getDefault()
+        val vd = StreamResolver.getVisitorDataCached()
+        return JSONObject().apply {
+            put("client", JSONObject().apply {
+                put("clientName", "WEB_REMIX")
+                put("clientVersion", YTM_CLIENT_VERSION)
+                put("hl", locale.language.ifBlank { "en" })
+                put("gl", locale.country.ifBlank { "US" })
+                if (vd.isNotBlank()) put("visitorData", vd)
+            })
+            GoogleAuthManager.attachUserContext(prefs, this)
+        }
+    }
+
+    // -------------------- Parsers --------------------
+
+    private fun parseYouTubeChips(jsonStr: String): List<FeedChip> {
+        val out = ArrayList<FeedChip>()
+        val seen = HashSet<String>()
+        fun walk(node: Any?, depth: Int) {
+            if (node == null || depth > 20) return
+            when (node) {
+                is JSONObject -> {
+                    if (node.has("feedFilterChipBarRenderer")) {
+                        val contents = node.optJSONObject("feedFilterChipBarRenderer")?.optJSONArray("contents")
+                        if (contents != null) {
+                            for (i in 0 until contents.length()) {
+                                val chip = contents.optJSONObject(i)?.optJSONObject("chipCloudChipRenderer") ?: continue
+                                val title = readText(chip.optJSONObject("text"))
+                                if (title.isBlank() || !seen.add(title)) continue
+                                val nav = chip.optJSONObject("navigationEndpoint")
+                                val cont = nav?.optJSONObject("continuationCommand")?.optString("token").orEmpty()
+                                val browse = nav?.optJSONObject("browseEndpoint")
+                                val bid = browse?.optString("browseId").orEmpty()
+                                val params = browse?.optString("params").orEmpty()
+                                out.add(FeedChip(title = title, continuation = cont, browseId = bid, params = params))
+                            }
+                        }
+                        return
+                    }
+                    val keys = node.keys()
+                    while (keys.hasNext()) walk(node.opt(keys.next()), depth + 1)
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) walk(node.opt(i), depth + 1)
+                }
+            }
+        }
+        try {
+            walk(JSONObject(jsonStr), 0)
+        } catch (_: Throwable) {
+        }
+        return out.take(12)
     }
 
     private fun parseShortsItems(jsonStr: String): List<MediaItem> {
@@ -141,173 +574,6 @@ object InnerTubeClient {
         } catch (_: Throwable) {
         }
         return out
-    }
-
-    fun fetchMusicHome(prefs: PrefsStore): List<MediaItem> {
-        val items = ArrayList<MediaItem>()
-        val seen = HashSet<String>()
-
-        fun appendUnique(list: List<MediaItem>) {
-            for (it in list) {
-                if (seen.add(it.videoId)) items.add(it)
-            }
-        }
-
-        appendUnique(browseMusic(prefs, "FEmusic_explore"))
-        if (items.size < 12) {
-            appendUnique(browseMusic(prefs, "FEmusic_home"))
-        }
-        if (items.isEmpty()) {
-            appendUnique(searchMusic(prefs, "top hits 2026"))
-        }
-        return items
-    }
-
-    fun searchYouTube(prefs: PrefsStore, query: String): List<MediaItem> {
-        if (query.isBlank()) return emptyList()
-        return try {
-            val body = JSONObject().apply {
-                put("context", webContext())
-                put("query", query.trim())
-            }.toString()
-            val headers = GoogleAuthManager.buildAuthHeaders(prefs, YT_ORIGIN).apply {
-                put("User-Agent", USER_AGENT)
-            }
-            val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/search?prettyPrint=false", body, headers)
-            if (resp.code !in 200..299) return emptyList()
-            parseYouTubeItems(resp.body, prefs)
-        } catch (_: Throwable) {
-            emptyList()
-        }
-    }
-
-    fun searchMusic(prefs: PrefsStore, query: String): List<MediaItem> {
-        if (query.isBlank()) return emptyList()
-        return try {
-            val body = JSONObject().apply {
-                put("context", musicContext())
-                put("query", query.trim())
-            }.toString()
-            val headers = GoogleAuthManager.buildAuthHeaders(prefs, YTM_ORIGIN).apply {
-                put("User-Agent", USER_AGENT)
-            }
-            val resp = HttpClient.postJson("$YTM_ORIGIN/youtubei/v1/search?prettyPrint=false", body, headers)
-            if (resp.code !in 200..299) return emptyList()
-            parseMusicItems(resp.body, prefs)
-        } catch (_: Throwable) {
-            emptyList()
-        }
-    }
-
-    fun fetchSuggestions(query: String): List<String> {
-        if (query.trim().length < 2) return emptyList()
-        return try {
-            val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-            val url = "https://suggestqueries-clients6.google.com/complete/search?client=firefox&ds=yt&q=$encoded"
-            val resp = HttpClient.get(url, mapOf("User-Agent" to USER_AGENT), timeoutMs = 4000)
-            if (resp.code != 200) return emptyList()
-            val root = JSONArray(resp.body)
-            val suggestions = root.optJSONArray(1) ?: return emptyList()
-            val out = ArrayList<String>(suggestions.length().coerceAtMost(8))
-            for (i in 0 until suggestions.length().coerceAtMost(8)) {
-                val s = suggestions.optString(i)
-                if (s.isNotBlank()) out.add(s)
-            }
-            out
-        } catch (_: Throwable) {
-            emptyList()
-        }
-    }
-
-    fun fetchUpNext(prefs: PrefsStore, videoId: String, isMusic: Boolean): List<MediaItem> {
-        if (videoId.isBlank()) return emptyList()
-        return try {
-            if (isMusic) {
-                val body = JSONObject().apply {
-                    put("context", musicContext())
-                    put("videoId", videoId)
-                    put("playlistId", "RDAMVM$videoId")
-                    put("isAudioOnly", true)
-                }.toString()
-                val headers = GoogleAuthManager.buildAuthHeaders(prefs, YTM_ORIGIN).apply {
-                    put("User-Agent", USER_AGENT)
-                }
-                val resp = HttpClient.postJson("$YTM_ORIGIN/youtubei/v1/next?prettyPrint=false", body, headers)
-                if (resp.code !in 200..299) return emptyList()
-                parseRadioPanel(resp.body, prefs)
-            } else {
-                val body = JSONObject().apply {
-                    put("context", webContext())
-                    put("videoId", videoId)
-                }.toString()
-                val headers = GoogleAuthManager.buildAuthHeaders(prefs, YT_ORIGIN).apply {
-                    put("User-Agent", USER_AGENT)
-                }
-                val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/next?prettyPrint=false", body, headers)
-                if (resp.code !in 200..299) return emptyList()
-                parseYouTubeItems(resp.body, prefs).filter { it.videoId != videoId }
-            }
-        } catch (_: Throwable) {
-            emptyList()
-        }
-    }
-
-    private fun browseYouTube(prefs: PrefsStore, browseId: String): List<MediaItem> {
-        return try {
-            val body = JSONObject().apply {
-                put("context", webContext())
-                put("browseId", browseId)
-            }.toString()
-            val headers = GoogleAuthManager.buildAuthHeaders(prefs, YT_ORIGIN).apply {
-                put("User-Agent", USER_AGENT)
-            }
-            val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/browse?prettyPrint=false", body, headers)
-            if (resp.code !in 200..299) return emptyList()
-            parseYouTubeItems(resp.body, prefs)
-        } catch (_: Throwable) {
-            emptyList()
-        }
-    }
-
-    private fun browseMusic(prefs: PrefsStore, browseId: String): List<MediaItem> {
-        return try {
-            val body = JSONObject().apply {
-                put("context", musicContext())
-                put("browseId", browseId)
-            }.toString()
-            val headers = GoogleAuthManager.buildAuthHeaders(prefs, YTM_ORIGIN).apply {
-                put("User-Agent", USER_AGENT)
-            }
-            val resp = HttpClient.postJson("$YTM_ORIGIN/youtubei/v1/browse?prettyPrint=false", body, headers)
-            if (resp.code !in 200..299) return emptyList()
-            parseMusicItems(resp.body, prefs)
-        } catch (_: Throwable) {
-            emptyList()
-        }
-    }
-
-    private fun webContext(): JSONObject {
-        val locale = Locale.getDefault()
-        return JSONObject().apply {
-            put("client", JSONObject().apply {
-                put("clientName", "WEB")
-                put("clientVersion", "2.20250214.01.00")
-                put("hl", locale.language.ifBlank { "en" })
-                put("gl", locale.country.ifBlank { "US" })
-            })
-        }
-    }
-
-    private fun musicContext(): JSONObject {
-        val locale = Locale.getDefault()
-        return JSONObject().apply {
-            put("client", JSONObject().apply {
-                put("clientName", "WEB_REMIX")
-                put("clientVersion", "1.20250214.01.00")
-                put("hl", locale.language.ifBlank { "en" })
-                put("gl", locale.country.ifBlank { "US" })
-            })
-        }
     }
 
     private fun parseYouTubeItems(jsonStr: String, prefs: PrefsStore): List<MediaItem> {
@@ -454,6 +720,81 @@ object InnerTubeClient {
         )
     }
 
+    /**
+     * Parses YouTube Music FEmusic_home / FEmusic_explore into authentic section shelves
+     * (preserving real shelf titles and distinguishing horizontal square carousels from vertical song rows).
+     */
+    private fun parseMusicShelves(jsonStr: String, prefs: PrefsStore): List<FeedShelf> {
+        val shelves = ArrayList<FeedShelf>()
+        var adsSkipped = 0L
+
+        fun extractShelfHeader(shelfObj: JSONObject): String {
+            val h = shelfObj.optJSONObject("header")
+            val fromBasic = h?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")?.optJSONObject("title")
+            val fromShelf = shelfObj.optJSONObject("title")
+            return readText(fromBasic).ifBlank { readText(fromShelf) }
+        }
+
+        fun walk(node: Any?, depth: Int) {
+            if (node == null || depth > 22) return
+            when (node) {
+                is JSONObject -> {
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        if (adRendererKeys.contains(k)) {
+                            if (prefs.adBlockEnabled) adsSkipped++
+                            continue
+                        }
+                        when (k) {
+                            "musicCarouselShelfRenderer", "musicImmersiveCarouselShelfRenderer", "musicShelfRenderer" -> {
+                                val shelfObj = node.optJSONObject(k) ?: continue
+                                val title = extractShelfHeader(shelfObj)
+                                val contents = shelfObj.optJSONArray("contents") ?: continue
+                                val listItems = ArrayList<MediaItem>()
+                                val twoRowItems = ArrayList<MediaItem>()
+                                val seen = HashSet<String>()
+
+                                for (i in 0 until contents.length()) {
+                                    val c = contents.optJSONObject(i) ?: continue
+                                    c.optJSONObject("musicResponsiveListItemRenderer")?.let { obj ->
+                                        parseMusicListItem(obj)?.let { item ->
+                                            val key = item.videoId.ifBlank { item.playlistId.ifBlank { item.browseId } }
+                                            if (key.isNotBlank() && seen.add(key)) listItems.add(item)
+                                        }
+                                    }
+                                    c.optJSONObject("musicTwoRowItemRenderer")?.let { obj ->
+                                        parseMusicTwoRow(obj)?.let { item ->
+                                            val key = item.videoId.ifBlank { item.playlistId.ifBlank { item.browseId } }
+                                            if (key.isNotBlank() && seen.add(key)) twoRowItems.add(item)
+                                        }
+                                    }
+                                }
+
+                                if (twoRowItems.isNotEmpty()) {
+                                    shelves.add(FeedShelf(title = title.ifBlank { "Featured" }, items = twoRowItems, isCarousel = true))
+                                } else if (listItems.isNotEmpty()) {
+                                    shelves.add(FeedShelf(title = title.ifBlank { "Quick Picks" }, items = listItems, isCarousel = false))
+                                }
+                            }
+                            else -> walk(node.opt(k), depth + 1)
+                        }
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) walk(node.opt(i), depth + 1)
+                }
+            }
+        }
+
+        try {
+            walk(JSONObject(jsonStr), 0)
+        } catch (_: Throwable) {
+        }
+        if (adsSkipped > 0L) prefs.incrementAdsBlocked(adsSkipped)
+        return shelves
+    }
+
     private fun parseMusicItems(jsonStr: String, prefs: PrefsStore): List<MediaItem> {
         val out = ArrayList<MediaItem>()
         val seen = HashSet<String>()
@@ -473,12 +814,14 @@ object InnerTubeClient {
                         when (k) {
                             "musicResponsiveListItemRenderer" -> {
                                 parseMusicListItem(node.optJSONObject(k))?.let { item ->
-                                    if (seen.add(item.videoId)) out.add(item)
+                                    val key = item.videoId.ifBlank { item.playlistId.ifBlank { item.browseId } }
+                                    if (key.isNotBlank() && seen.add(key)) out.add(item)
                                 }
                             }
                             "musicTwoRowItemRenderer" -> {
                                 parseMusicTwoRow(node.optJSONObject(k))?.let { item ->
-                                    if (seen.add(item.videoId)) out.add(item)
+                                    val key = item.videoId.ifBlank { item.playlistId.ifBlank { item.browseId } }
+                                    if (key.isNotBlank() && seen.add(key)) out.add(item)
                                 }
                             }
                             else -> walk(node.opt(k), depth + 1)
@@ -503,17 +846,21 @@ object InnerTubeClient {
 
     private fun parseMusicListItem(obj: JSONObject?): MediaItem? {
         if (obj == null) return null
+        val playNav = obj.optJSONObject("overlay")
+            ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("musicPlayButtonRenderer")
+            ?.optJSONObject("playNavigationEndpoint")
+
         val vid = obj.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
-            .ifBlank {
-                obj.optJSONObject("overlay")
-                    ?.optJSONObject("musicItemThumbnailOverlayRenderer")
-                    ?.optJSONObject("content")
-                    ?.optJSONObject("musicPlayButtonRenderer")
-                    ?.optJSONObject("playNavigationEndpoint")
-                    ?.optJSONObject("watchEndpoint")
-                    ?.optString("videoId").orEmpty()
-            }
-        if (vid.length < 8) return null
+            .ifBlank { playNav?.optJSONObject("watchEndpoint")?.optString("videoId").orEmpty() }
+            .ifBlank { obj.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")?.optString("videoId").orEmpty() }
+
+        val playlistId = playNav?.optJSONObject("watchEndpoint")?.optString("playlistId").orEmpty()
+            .ifBlank { playNav?.optJSONObject("watchPlaylistEndpoint")?.optString("playlistId").orEmpty() }
+        val browseId = obj.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty()
+
+        if (vid.length < 8 && playlistId.isBlank() && browseId.isBlank()) return null
 
         val cols = obj.optJSONArray("flexColumns") ?: return null
         val title = cols.optJSONObject(0)
@@ -538,7 +885,7 @@ object InnerTubeClient {
                 ?.optJSONObject("musicThumbnailRenderer")
                 ?.optJSONObject("thumbnail")
                 ?.optJSONArray("thumbnails")
-        ).ifBlank { "https://i.ytimg.com/vi/$vid/hqdefault.jpg" }
+        ).ifBlank { if (vid.length >= 8) "https://i.ytimg.com/vi/$vid/hqdefault.jpg" else "" }
 
         return MediaItem(
             videoId = vid,
@@ -547,16 +894,33 @@ object InnerTubeClient {
             subtitle = subtitle,
             durationText = duration,
             thumbnailUrl = thumb,
-            isMusic = true
+            isMusic = true,
+            playlistId = playlistId,
+            browseId = browseId
         )
     }
 
     private fun parseMusicTwoRow(obj: JSONObject?): MediaItem? {
         if (obj == null) return null
-        val vid = obj.optJSONObject("navigationEndpoint")
-            ?.optJSONObject("watchEndpoint")
-            ?.optString("videoId").orEmpty()
-        if (vid.length < 8) return null
+        val nav = obj.optJSONObject("navigationEndpoint")
+        val playNav = obj.optJSONObject("thumbnailOverlay")
+            ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("musicPlayButtonRenderer")
+            ?.optJSONObject("playNavigationEndpoint")
+
+        val vid = nav?.optJSONObject("watchEndpoint")?.optString("videoId").orEmpty()
+            .ifBlank { playNav?.optJSONObject("watchEndpoint")?.optString("videoId").orEmpty() }
+        val playlistId = nav?.optJSONObject("watchPlaylistEndpoint")?.optString("playlistId").orEmpty()
+            .ifBlank { nav?.optJSONObject("watchEndpoint")?.optString("playlistId").orEmpty() }
+            .ifBlank { playNav?.optJSONObject("watchPlaylistEndpoint")?.optString("playlistId").orEmpty() }
+            .ifBlank { playNav?.optJSONObject("watchEndpoint")?.optString("playlistId").orEmpty() }
+        val browseId = nav?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty()
+
+        // Skip non-playable channel/artist-only pages unless they have a playlist or album/playlist browseId
+        val playableBrowse = browseId.startsWith("VL") || browseId.startsWith("MPRE") || browseId.startsWith("OLAK")
+        if (vid.length < 8 && playlistId.isBlank() && !playableBrowse) return null
+
         val title = readText(obj.optJSONObject("title"))
         if (title.isBlank()) return null
         val subtitle = readText(obj.optJSONObject("subtitle"))
@@ -566,7 +930,7 @@ object InnerTubeClient {
                 ?.optJSONObject("musicThumbnailRenderer")
                 ?.optJSONObject("thumbnail")
                 ?.optJSONArray("thumbnails")
-        ).ifBlank { "https://i.ytimg.com/vi/$vid/hqdefault.jpg" }
+        ).ifBlank { if (vid.length >= 8) "https://i.ytimg.com/vi/$vid/hqdefault.jpg" else "" }
 
         return MediaItem(
             videoId = vid,
@@ -574,11 +938,86 @@ object InnerTubeClient {
             author = author,
             subtitle = subtitle,
             thumbnailUrl = thumb,
-            isMusic = true
+            isMusic = true,
+            playlistId = playlistId,
+            browseId = if (playableBrowse) browseId else ""
         )
     }
 
-    private fun parseRadioPanel(jsonStr: String, prefs: PrefsStore): List<MediaItem> {
+    private fun parseRemotePlaylists(jsonStr: String): List<RemotePlaylist> {
+        val out = ArrayList<RemotePlaylist>()
+        val seen = HashSet<String>()
+        fun walk(node: Any?, depth: Int) {
+            if (node == null || depth > 22) return
+            when (node) {
+                is JSONObject -> {
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        when (k) {
+                            "musicTwoRowItemRenderer" -> {
+                                val obj = node.optJSONObject(k) ?: continue
+                                val title = readText(obj.optJSONObject("title"))
+                                val bid = obj.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId").orEmpty()
+                                val pid = obj.optJSONObject("thumbnailOverlay")
+                                    ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+                                    ?.optJSONObject("content")
+                                    ?.optJSONObject("musicPlayButtonRenderer")
+                                    ?.optJSONObject("playNavigationEndpoint")
+                                    ?.optJSONObject("watchPlaylistEndpoint")
+                                    ?.optString("playlistId").orEmpty()
+                                val key = bid.ifBlank { pid }
+                                if (title.isNotBlank() && key.isNotBlank() && seen.add(key)) {
+                                    val sub = readText(obj.optJSONObject("subtitle"))
+                                    val thumb = pickThumb(
+                                        obj.optJSONObject("thumbnailRenderer")
+                                            ?.optJSONObject("musicThumbnailRenderer")
+                                            ?.optJSONObject("thumbnail")
+                                            ?.optJSONArray("thumbnails")
+                                    )
+                                    out.add(RemotePlaylist(title, sub, bid, pid, thumb))
+                                }
+                            }
+                            "gridPlaylistRenderer", "playlistRenderer" -> {
+                                val obj = node.optJSONObject(k) ?: continue
+                                val pid = obj.optString("playlistId")
+                                val title = readText(obj.optJSONObject("title"))
+                                if (pid.isNotBlank() && title.isNotBlank() && seen.add(pid)) {
+                                    val count = readText(obj.optJSONObject("videoCountText"))
+                                    out.add(RemotePlaylist(title, count, "VL$pid", pid, ""))
+                                }
+                            }
+                            "lockupViewModel" -> {
+                                val obj = node.optJSONObject(k) ?: continue
+                                val type = obj.optString("contentType")
+                                val cid = obj.optString("contentId")
+                                if (type.contains("PLAYLIST", true) && cid.isNotBlank() && seen.add(cid)) {
+                                    val title = obj.optJSONObject("metadata")
+                                        ?.optJSONObject("lockupMetadataViewModel")
+                                        ?.optJSONObject("title")
+                                        ?.optString("content").orEmpty()
+                                    if (title.isNotBlank()) {
+                                        out.add(RemotePlaylist(title, "", "VL$cid", cid, ""))
+                                    }
+                                }
+                            }
+                            else -> walk(node.opt(k), depth + 1)
+                        }
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) walk(node.opt(i), depth + 1)
+                }
+            }
+        }
+        try {
+            walk(JSONObject(jsonStr), 0)
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    private fun parseRadioPanel(jsonStr: String): List<MediaItem> {
         val out = ArrayList<MediaItem>()
         val seen = HashSet<String>()
 
@@ -642,7 +1081,6 @@ object InnerTubeClient {
 
     private fun pickThumb(arr: JSONArray?): String {
         if (arr == null || arr.length() == 0) return ""
-        // Pick medium-high resolution thumbnail (~320-480px) to keep memory and data low
         var best = arr.optJSONObject(0)?.optString("url").orEmpty()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue

@@ -369,6 +369,30 @@ object NativeMediaPlayerEngine {
         val item = snapshot.item ?: return
         val streams = resolvedStreams ?: return
         val resumeMs = snapshot.positionMs
+        val gen = loadGeneration.get()
+        if (audioOnly && streams.hlsAudioUrl.isNullOrBlank() && !streams.hlsUrl.isNullOrBlank()) {
+            ioExecutor.execute {
+                val enriched = StreamResolver.enrichHlsVariants(streams)
+                if (loadGeneration.get() != gen) return@execute
+                resolvedStreams = enriched
+                val fmt = enriched.pickBestAudio() ?: return@execute
+                val url = resolvePlaybackUrl(fmt)
+                mainHandler.post {
+                    if (loadGeneration.get() == gen) {
+                        prepareMediaPlayer(
+                            item = item,
+                            streamUrl = url,
+                            userAgent = fmt.userAgent.ifBlank { enriched.userAgent },
+                            qualityLabel = "Audio",
+                            audioOnly = true,
+                            seekToMs = resumeMs,
+                            gen = gen
+                        )
+                    }
+                }
+            }
+            return
+        }
         val format = if (audioOnly) streams.pickBestAudio() else streams.pickBestVideo(prefs?.preferredQuality ?: "auto")
         if (format != null) {
             prepareMediaPlayer(
@@ -378,7 +402,7 @@ object NativeMediaPlayerEngine {
                 qualityLabel = if (audioOnly) "Audio" else format.qualityLabel,
                 audioOnly = audioOnly,
                 seekToMs = resumeMs,
-                gen = loadGeneration.get()
+                gen = gen
             )
         }
     }
@@ -393,6 +417,30 @@ object NativeMediaPlayerEngine {
             return
         }
         prefs?.audioOnlyEnabled = false
+        val gen = loadGeneration.get()
+        if (quality != "auto" && streams.videoFormats.isEmpty() && !streams.hlsUrl.isNullOrBlank()) {
+            ioExecutor.execute {
+                val enriched = StreamResolver.enrichHlsVariants(streams)
+                if (loadGeneration.get() != gen) return@execute
+                resolvedStreams = enriched
+                val fmt = enriched.pickBestVideo(quality) ?: return@execute
+                val url = resolvePlaybackUrl(fmt)
+                mainHandler.post {
+                    if (loadGeneration.get() == gen) {
+                        prepareMediaPlayer(
+                            item = item,
+                            streamUrl = url,
+                            userAgent = fmt.userAgent.ifBlank { enriched.userAgent },
+                            qualityLabel = fmt.qualityLabel,
+                            audioOnly = false,
+                            seekToMs = resumeMs,
+                            gen = gen
+                        )
+                    }
+                }
+            }
+            return
+        }
         val format = streams.pickBestVideo(quality) ?: return
         prepareMediaPlayer(
             item = item,
@@ -401,7 +449,7 @@ object NativeMediaPlayerEngine {
             qualityLabel = format.qualityLabel,
             audioOnly = false,
             seekToMs = resumeMs,
-            gen = loadGeneration.get()
+            gen = gen
         )
     }
 
@@ -461,7 +509,7 @@ object NativeMediaPlayerEngine {
                 isBuffering = true,
                 isAudioOnly = audioOnly,
                 positionMs = seekToMs,
-                durationMs = snapshot.durationMs,
+                durationMs = 0L,
                 activeQuality = if (audioOnly) "Audio" else preferredQuality,
                 playbackSpeed = p.defaultPlaybackSpeed,
                 isLooping = p.loopPlaybackEnabled,
@@ -473,6 +521,8 @@ object NativeMediaPlayerEngine {
         )
 
         val skipCopy = synchronized(failedSources) { failedSources.toSet() }
+        // Fast-path: for Auto Video, start HLS immediately without waiting on master .m3u8 download!
+        val needHlsParseNow = audioOnly || !preferredQuality.equals("auto", ignoreCase = true)
 
         // 1. Resolve stream URLs natively with failover skip list
         ioExecutor.execute {
@@ -480,7 +530,8 @@ object NativeMediaPlayerEngine {
                 prefs = p,
                 videoId = item.videoId,
                 preferMusic = item.isMusic || audioOnly,
-                skipSources = skipCopy
+                skipSources = skipCopy,
+                parseHlsNow = needHlsParseNow
             )
             if (loadGeneration.get() != gen) return@execute
 
@@ -515,6 +566,15 @@ object NativeMediaPlayerEngine {
                             seekToMs = seekToMs,
                             gen = gen
                         )
+                    }
+                }
+                // Populate per-resolution HLS variants (1080p/720p/etc.) + pure AAC URI in parallel
+                if (!needHlsParseNow && !streams.hlsUrl.isNullOrBlank() && streams.videoFormats.isEmpty()) {
+                    ioExecutor.execute {
+                        val enriched = StreamResolver.enrichHlsVariants(streams)
+                        if (loadGeneration.get() == gen) {
+                            resolvedStreams = enriched
+                        }
                     }
                 }
             }.onFailure { err ->
@@ -568,11 +628,20 @@ object NativeMediaPlayerEngine {
                                 ),
                                 notifyService = false
                             )
+                            preResolveNextInQueue()
                         }
                     }
                 }
             }
         }
+    }
+
+    private fun preResolveNextInQueue() {
+        val p = prefs ?: return
+        val next = synchronized(queue) {
+            if (queueIndex + 1 in queue.indices) queue[queueIndex + 1] else null
+        } ?: return
+        StreamResolver.preResolveAsync(p, next.videoId, preferMusic = next.isMusic || p.audioOnlyEnabled)
     }
 
     private fun tryFailoverOrError(
@@ -708,6 +777,7 @@ object NativeMediaPlayerEngine {
                 )
                 mainHandler.removeCallbacks(progressTicker)
                 mainHandler.postDelayed(progressTicker, 500L)
+                preResolveNextInQueue()
             }
 
             mp.setOnInfoListener { _, what, _ ->
