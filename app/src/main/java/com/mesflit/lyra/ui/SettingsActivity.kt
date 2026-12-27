@@ -8,7 +8,6 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -166,11 +165,6 @@ class SettingsActivity : BaseActivity() {
                 subtitle = getString(R.string.pref_hide_shorts_desc),
                 checked = prefs.hideShortsEnabled
             ) { prefs.hideShortsEnabled = it })
-            addView(makeDivider())
-            addView(makeActionRow(
-                title = getString(R.string.pref_fallback_instance),
-                value = prefs.fallbackInstanceUrl.ifBlank { getString(R.string.state_auto) }
-            ) { showFallbackInstanceDialog() })
         })
 
         // Google Account & Privacy
@@ -403,23 +397,6 @@ class SettingsActivity : BaseActivity() {
                 dlg.dismiss()
                 recreate()
             }
-            .show()
-    }
-
-    private fun showFallbackInstanceDialog() {
-        val input = EditText(this).apply {
-            hint = "https://pipedapi.kavin.rocks"
-            setText(prefs.fallbackInstanceUrl)
-            isSingleLine = true
-        }
-        AlertDialog.Builder(this)
-            .setTitle(R.string.pref_fallback_instance)
-            .setView(input)
-            .setPositiveButton(R.string.action_save) { _, _ ->
-                prefs.fallbackInstanceUrl = input.text?.toString().orEmpty()
-                populateSettings()
-            }
-            .setNegativeButton(R.string.action_cancel, null)
             .show()
     }
 

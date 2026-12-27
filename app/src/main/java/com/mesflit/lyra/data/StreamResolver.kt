@@ -7,10 +7,16 @@ import com.mesflit.lyra.prefs.PrefsStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
- * Multi-client native stream resolver with full per-resolution HLS variant synthesis
- * (1080p, 720p, 480p, 360p, 240p, 144p) + pure-Audio AAC HLS extraction.
+ * 100% Direct YouTube InnerTube Stream Resolver (zero Piped, zero Invidious, zero third-party proxies).
+ * - Resolves pure H.264 + AAC HLS streams directly from YouTube via IOS_PRODUCER and VISIONOS.
+ * - Snaps ultrawide/vertical resolutions (e.g., 1920x884, 1920x840, 720x1280) to standard YouTube
+ *   quality tiers (2160p, 1440p, 1080p, 720p, 480p, 360p, 240p, 144p).
+ * - Synthesizes clean audio-matched single-resolution HLS manifests (AUDIO-only EXT-X-MEDIA groups)
+ *   plus pure-Audio AAC HLS extraction for Music mode.
+ * - Includes pre-warmed visitorData, 8-minute LRU cache, and background next-track pre-resolution.
  */
 object StreamResolver {
 
@@ -44,13 +50,7 @@ object StreamResolver {
         }
     }
 
-    private val warmExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
-
-    private val defaultFallbackInstances = listOf(
-        "https://api.piped.private.coffee",
-        "https://inv.nadeko.net",
-        "https://yewtu.be"
-    )
+    private val warmExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile
     private var cachedVisitorData: String = ""
@@ -94,9 +94,6 @@ object StreamResolver {
         }
     }
 
-    /**
-     * Parses HLS master manifest variants + pure AAC audio URL in background and updates the LRU cache.
-     */
     fun enrichHlsVariants(streams: ResolvedStreams): ResolvedStreams {
         val hlsUrl = streams.hlsUrl ?: return streams
         if (streams.videoFormats.isNotEmpty() && !streams.hlsAudioUrl.isNullOrBlank()) return streams
@@ -115,6 +112,9 @@ object StreamResolver {
         return updated
     }
 
+    /**
+     * Direct YouTube InnerTube client profiles only (no Piped / Invidious / broken legacy clients).
+     */
     private val profiles: List<ClientProfile> = listOf(
         ClientProfile(
             name = "IOS_PRODUCER",
@@ -161,28 +161,6 @@ object StreamResolver {
             }
         ),
         ClientProfile(
-            name = "IOS",
-            clientIdHeader = "5",
-            clientVersion = "21.26.4",
-            endpoint = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-            origin = "https://www.youtube.com",
-            userAgent = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-            useAuth = false,
-            clientJson = { vd ->
-                JSONObject().apply {
-                    put("clientName", "IOS")
-                    put("clientVersion", "21.26.4")
-                    put("deviceMake", "Apple")
-                    put("deviceModel", "iPhone16,2")
-                    put("osName", "iPhone")
-                    put("osVersion", "18.3.2.22D82")
-                    put("hl", Locale.getDefault().language.ifBlank { "en" })
-                    put("gl", Locale.getDefault().country.ifBlank { "US" })
-                    if (vd.isNotBlank()) put("visitorData", vd)
-                }
-            }
-        ),
-        ClientProfile(
             name = "ANDROID_VR",
             clientIdHeader = "28",
             clientVersion = "1.65.10",
@@ -199,27 +177,6 @@ object StreamResolver {
                     put("androidSdkVersion", 32)
                     put("osName", "Android")
                     put("osVersion", "12L")
-                    put("hl", Locale.getDefault().language.ifBlank { "en" })
-                    put("gl", Locale.getDefault().country.ifBlank { "US" })
-                    if (vd.isNotBlank()) put("visitorData", vd)
-                }
-            }
-        ),
-        ClientProfile(
-            name = "ANDROID_MUSIC",
-            clientIdHeader = "21",
-            clientVersion = "7.29.52",
-            endpoint = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
-            origin = "https://music.youtube.com",
-            userAgent = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip",
-            useAuth = true,
-            clientJson = { vd ->
-                JSONObject().apply {
-                    put("clientName", "ANDROID_MUSIC")
-                    put("clientVersion", "7.29.52")
-                    put("androidSdkVersion", 34)
-                    put("osName", "Android")
-                    put("osVersion", "14")
                     put("hl", Locale.getDefault().language.ifBlank { "en" })
                     put("gl", Locale.getDefault().country.ifBlank { "US" })
                     if (vd.isNotBlank()) put("visitorData", vd)
@@ -242,7 +199,7 @@ object StreamResolver {
         }
 
         val visitorData = getFreshVisitorData()
-        var lastError = "Unable to resolve playable stream"
+        var lastError = "Unable to resolve YouTube stream"
 
         for (profile in profiles) {
             if (skipSources.contains(profile.name)) continue
@@ -252,20 +209,6 @@ object StreamResolver {
                 return resolved
             }
             lastError = resolved.exceptionOrNull()?.message ?: lastError
-        }
-
-        val fallbacks = buildList {
-            if (prefs.fallbackInstanceUrl.isNotBlank()) add(prefs.fallbackInstanceUrl.trimEnd('/'))
-            addAll(defaultFallbackInstances)
-        }
-        for (base in fallbacks) {
-            val tag = "Fallback:$base"
-            if (skipSources.contains(tag)) continue
-            val resolved = tryFallbackInstance(base, videoId)
-            if (resolved != null) {
-                putCachedStreams(resolved)
-                return Result.success(resolved)
-            }
         }
 
         return Result.failure(IllegalStateException(lastError))
@@ -387,7 +330,6 @@ object StreamResolver {
             val pbTrackUrl = tracking?.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl").orEmpty()
             val wtTrackUrl = tracking?.optJSONObject("videostatsWatchtimeUrl")?.optString("baseUrl").orEmpty()
 
-            // Deduplicate video qualities by label, keeping highest bitrate per resolution (H.264 preferred)
             val dedupedVideos = videoFormats
                 .groupBy { it.qualityLabel }
                 .values
@@ -419,10 +361,32 @@ object StreamResolver {
     }
 
     /**
+     * Snaps any aspect ratio (16:9, 21:9 ultrawide like 1920x884 / 1920x840, or 9:16 vertical like 720x1280)
+     * to standard YouTube quality tiers (2160p, 1440p, 1080p, 720p, 480p, 360p, 240p, 144p).
+     */
+    private fun snapToStandardTier(w: Int, h: Int): Int {
+        if (w <= 0 || h <= 0) return h
+        val shortSide = minOf(w, h)
+        val longSide = maxOf(w, h)
+        val equiv16x9 = (longSide * 9 + 8) / 16
+        val effective = maxOf(shortSide, equiv16x9)
+        return when {
+            effective >= 2000 -> 2160
+            effective >= 1350 -> 1440
+            effective >= 980 -> 1080
+            effective >= 660 -> 720
+            effective >= 440 -> 480
+            effective >= 320 -> 360
+            effective >= 210 -> 240
+            else -> 144
+        }
+    }
+
+    /**
      * Parses the HLS master .m3u8 into:
      * 1) Pure-audio AAC playlist URI (for Music / Audio-Only mode)
      * 2) Individual single-resolution synthesized master .m3u8 playlists (1080p, 720p, 480p, 360p, 240p, 144p)
-     *    preserving the audio group lines so MediaPlayer plays exact chosen quality WITH synced audio!
+     *    containing ONLY the matching TYPE=AUDIO EXT-X-MEDIA group (excluding subtitle tracks that can break NuPlayer).
      */
     private fun parseMasterHls(masterHlsUrl: String, userAgent: String): ParsedHls {
         return try {
@@ -430,8 +394,10 @@ object StreamResolver {
             if (resp.code != 200) return ParsedHls(null, emptyList())
 
             val lines = resp.body.lines()
-            val mediaHeaderLines = ArrayList<String>()
+            val audioHeaderLines = ArrayList<String>()
             val uriRegex = Regex("""URI="([^"]+)"""")
+            val groupRegex = Regex("""GROUP-ID="([^"]+)"""")
+            val audioRefRegex = Regex("""AUDIO="([^"]+)"""")
             val resRegex = Regex("""RESOLUTION=(\d+)x(\d+)""")
             val bwRegex = Regex("""BANDWIDTH=(\d+)""")
             val fpsRegex = Regex("""FRAME-RATE=([\d.]+)""")
@@ -439,13 +405,11 @@ object StreamResolver {
 
             var bestAudioUri: String? = null
             for (line in lines) {
-                if (line.startsWith("#EXT-X-MEDIA")) {
-                    mediaHeaderLines.add(line)
-                    if (line.contains("TYPE=AUDIO")) {
-                        val u = uriRegex.find(line)?.groupValues?.getOrNull(1)
-                        if (!u.isNullOrBlank() && u.startsWith("http")) {
-                            bestAudioUri = u
-                        }
+                if (line.startsWith("#EXT-X-MEDIA") && line.contains("TYPE=AUDIO")) {
+                    audioHeaderLines.add(line)
+                    val u = uriRegex.find(line)?.groupValues?.getOrNull(1)
+                    if (!u.isNullOrBlank() && u.startsWith("http")) {
+                        bestAudioUri = u
                     }
                 }
             }
@@ -458,21 +422,26 @@ object StreamResolver {
                     val nextUrl = lines.getOrNull(i + 1)?.trim().orEmpty()
                     if (nextUrl.startsWith("http")) {
                         val codecs = codecsRegex.find(line)?.groupValues?.getOrNull(1).orEmpty()
-                        // Prefer universally supported H.264 (avc1) variants; skip VP9 if avc1 exists
                         val isAvc = codecs.contains("avc1", ignoreCase = true) || codecs.isBlank()
                         val resMatch = resRegex.find(line)
                         val w = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                         val h = resMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
-                        // For vertical Shorts (w < h), standard quality label is the smaller dimension (e.g. 720x1280 -> 720p)
-                        val qualityP = if (w > 0 && h > 0) minOf(w, h) else h
+                        val tierP = snapToStandardTier(w, h)
                         val fps = fpsRegex.find(line)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.toInt() ?: 30
                         val bw = bwRegex.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-                        if (qualityP >= 144) {
-                            val label = if (fps >= 50) "${qualityP}p60" else "${qualityP}p"
+                        val audioGroup = audioRefRegex.find(line)?.groupValues?.getOrNull(1).orEmpty()
+
+                        if (tierP >= 144) {
+                            val label = if (fps >= 50 && tierP >= 720) "${tierP}p60" else "${tierP}p"
+                            val matchingAudio = audioHeaderLines.filter { m ->
+                                audioGroup.isBlank() || groupRegex.find(m)?.groupValues?.getOrNull(1) == audioGroup
+                            }.ifEmpty { audioHeaderLines }
+
                             val synthesized = buildString {
                                 append("#EXTM3U\n")
+                                append("#EXT-X-VERSION:3\n")
                                 append("#EXT-X-INDEPENDENT-SEGMENTS\n")
-                                for (m in mediaHeaderLines) {
+                                for (m in matchingAudio) {
                                     append(m).append("\n")
                                 }
                                 append(line).append("\n")
@@ -486,7 +455,7 @@ object StreamResolver {
                                     qualityLabel = label,
                                     mimeType = "application/x-mpegURL",
                                     bitrate = score,
-                                    height = qualityP,
+                                    height = tierP,
                                     isAudioOnly = false,
                                     isHls = true,
                                     hlsVariantM3u8 = synthesized,
@@ -520,8 +489,12 @@ object StreamResolver {
             if (!url.startsWith("http")) continue
             val mime = f.optString("mimeType")
             val bitrate = f.optInt("bitrate", 0)
+            val width = f.optInt("width", 0)
             val height = f.optInt("height", 0)
-            val quality = f.optString("qualityLabel").ifBlank { f.optString("audioQuality", "Audio") }
+            val tierP = if (width > 0 && height > 0) snapToStandardTier(width, height) else height
+            val quality = f.optString("qualityLabel").ifBlank {
+                if (tierP >= 144) "${tierP}p" else f.optString("audioQuality", "Audio")
+            }
 
             if (mime.startsWith("audio/")) {
                 audioOut.add(
@@ -541,64 +514,12 @@ object StreamResolver {
                         qualityLabel = quality.ifBlank { "360p" },
                         mimeType = mime,
                         bitrate = bitrate,
-                        height = height,
+                        height = tierP,
                         isAudioOnly = false,
                         userAgent = userAgent
                     )
                 )
             }
         }
-    }
-
-    private fun tryFallbackInstance(baseUrl: String, videoId: String): ResolvedStreams? {
-        val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
-        try {
-            val resp = HttpClient.get("$baseUrl/streams/$videoId", mapOf("User-Agent" to ua), timeoutMs = 7000)
-            if (resp.code == 200 && resp.body.startsWith("{")) {
-                val obj = JSONObject(resp.body)
-                val hls = obj.optString("hls").takeIf { it.startsWith("http") }
-                val videos = ArrayList<StreamFormat>()
-                val audios = ArrayList<StreamFormat>()
-                val vArr = obj.optJSONArray("videoStreams")
-                if (vArr != null) {
-                    for (i in 0 until vArr.length()) {
-                        val s = vArr.optJSONObject(i) ?: continue
-                        val u = s.optString("url")
-                        if (u.startsWith("http") && !s.optBoolean("videoOnly", true)) {
-                            val q = s.optString("quality", "360p")
-                            val h = q.filter { it.isDigit() }.toIntOrNull() ?: 360
-                            videos.add(StreamFormat(u, q, s.optString("mimeType", "video/mp4"), s.optInt("bitrate", 0), h, false, false, null, ua))
-                        }
-                    }
-                }
-                val aArr = obj.optJSONArray("audioStreams")
-                if (aArr != null) {
-                    for (i in 0 until aArr.length()) {
-                        val s = aArr.optJSONObject(i) ?: continue
-                        val u = s.optString("url")
-                        if (u.startsWith("http")) {
-                            audios.add(StreamFormat(u, s.optString("quality", "Audio"), s.optString("mimeType", "audio/mp4"), s.optInt("bitrate", 0), 0, true, false, null, ua))
-                        }
-                    }
-                }
-                if (hls != null || videos.isNotEmpty() || audios.isNotEmpty()) {
-                    return ResolvedStreams(
-                        videoId = videoId,
-                        title = obj.optString("title"),
-                        author = obj.optString("uploader"),
-                        description = obj.optString("description"),
-                        durationSec = obj.optLong("duration", 0L),
-                        thumbnailUrl = obj.optString("thumbnailUrl", "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"),
-                        hlsUrl = hls,
-                        userAgent = ua,
-                        videoFormats = videos.sortedByDescending { it.height },
-                        audioFormats = audios.sortedByDescending { it.bitrate },
-                        sourceName = "Fallback:$baseUrl"
-                    )
-                }
-            }
-        } catch (_: Throwable) {
-        }
-        return null
     }
 }

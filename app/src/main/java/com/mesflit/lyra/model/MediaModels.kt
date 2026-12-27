@@ -109,6 +109,11 @@ data class ResolvedStreams(
         val exact = videoFormats.firstOrNull {
             it.qualityLabel.equals(preferredQuality, ignoreCase = true) ||
                 it.qualityLabel.startsWith(preferredQuality, ignoreCase = true)
+        } ?: run {
+            val baseTier = preferredQuality.removeSuffix("60").removeSuffix("50")
+            if (baseTier != preferredQuality) {
+                videoFormats.firstOrNull { it.qualityLabel.startsWith(baseTier, ignoreCase = true) }
+            } else null
         }
         if (exact != null) return exact
         if (!hlsUrl.isNullOrBlank()) {

@@ -140,7 +140,6 @@
     <string name="pref_language">Language</string>
     <string name="pref_hide_shorts">Hide Shorts</string>
     <string name="pref_hide_shorts_desc">Filter out Shorts from feeds and search results</string>
-    <string name="pref_fallback_instance">Custom Fallback Instance (Piped/Invidious)</string>
 
     <string name="sec_account_privacy">Google Account &amp; Privacy</string>
     <string name="account_title">Google Account</string>

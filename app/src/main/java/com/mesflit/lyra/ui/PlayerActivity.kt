@@ -137,6 +137,15 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
 
     private var isFullscreen = false
     private var isVerticalVideo = false
+    private var appliedModeSong: Boolean? = null
+    private var appliedModeFs: Boolean? = null
+    private var lastUiTitle = ""
+    private var lastUiMeta = ""
+    private var lastUiQuality = ""
+    private var lastUiPlaying: Boolean? = null
+    private var lastUiBuffering: Boolean? = null
+    private var lastUiFavVideoId = ""
+    private var lastUiFavState: Boolean? = null
     private var isSeeking = false
     private var currentAmbientColor = Color.parseColor("#1B1620")
     private var lastMetaVideoId = ""
@@ -226,6 +235,8 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         } else {
+            appliedModeSong = null
+            appliedModeFs = null
             val snap = NativeMediaPlayerEngine.snapshot
             applyModeLayout(snap.isAudioOnly, isFullscreen)
         }
@@ -1112,6 +1123,8 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
     }
 
     private fun applyModeLayout(isSong: Boolean, fullscreen: Boolean) {
+        appliedModeSong = isSong
+        appliedModeFs = fullscreen
         if (fullscreen && !isSong) {
             videoTopBar.visibility = View.GONE
             detailsScroll.visibility = View.GONE
@@ -1218,7 +1231,12 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         val cleanAuthor = item?.author.orEmpty()
         val isSong = snapshot.isAudioOnly
 
-        videoTitleView.text = cleanTitle
+        if (cleanTitle != lastUiTitle) {
+            lastUiTitle = cleanTitle
+            videoTitleView.text = cleanTitle
+            musicTitleView.text = cleanTitle
+            musicMixTitle.text = if (cleanTitle.isNotBlank()) "$cleanTitle Mix" else getString(R.string.sec_up_next)
+        }
         val metaLine = buildString {
             if (cleanAuthor.isNotBlank()) append(cleanAuthor)
             if (!item?.subtitle.isNullOrBlank()) {
@@ -1228,24 +1246,33 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
             if (isNotEmpty()) append(" • ")
             append(getString(R.string.more_info))
         }
-        videoMetaView.text = metaLine
+        if (metaLine != lastUiMeta) {
+            lastUiMeta = metaLine
+            videoMetaView.text = metaLine
+            musicArtistView.text = cleanAuthor.ifBlank { item?.subtitle.orEmpty() }
+        }
 
-        musicTitleView.text = cleanTitle
-        musicArtistView.text = cleanAuthor.ifBlank { item?.subtitle.orEmpty() }
-        musicMixTitle.text = if (cleanTitle.isNotBlank()) "$cleanTitle Mix" else getString(R.string.sec_up_next)
+        if (snapshot.activeQuality != lastUiQuality) {
+            lastUiQuality = snapshot.activeQuality
+            qualityBadge.text = snapshot.activeQuality
+            videoQualityPill.text = "${getString(R.string.quality_label)}: ${snapshot.activeQuality}"
+        }
 
-        qualityBadge.text = snapshot.activeQuality
-        videoQualityPill.text = "${getString(R.string.quality_label)}: ${snapshot.activeQuality}"
+        if (snapshot.isPlaying != lastUiPlaying) {
+            lastUiPlaying = snapshot.isPlaying
+            val playIcon = if (snapshot.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+            videoPlayPauseBtn.setImageResource(playIcon)
+            musicPlayPauseBtn.setImageResource(playIcon)
+        }
 
-        val playIcon = if (snapshot.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
-        videoPlayPauseBtn.setImageResource(playIcon)
-        musicPlayPauseBtn.setImageResource(playIcon)
+        if (snapshot.isBuffering != lastUiBuffering) {
+            lastUiBuffering = snapshot.isBuffering
+            val bufVis = if (snapshot.isBuffering) View.VISIBLE else View.GONE
+            videoBufferingBar.visibility = bufVis
+            musicBufferingBar.visibility = bufVis
+        }
 
-        val bufVis = if (snapshot.isBuffering) View.VISIBLE else View.GONE
-        videoBufferingBar.visibility = bufVis
-        musicBufferingBar.visibility = bufVis
-
-        if (!isInPictureInPictureMode) {
+        if (!isInPictureInPictureMode && (isSong != appliedModeSong || isFullscreen != appliedModeFs)) {
             applyModeLayout(isSong, isFullscreen)
         }
 
@@ -1264,19 +1291,25 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
             musicErrorText.text = errMsg
             musicErrorText.visibility = View.VISIBLE
         } else {
-            videoErrorText.visibility = View.GONE
-            musicErrorText.visibility = View.GONE
+            if (videoErrorText.visibility != View.GONE) videoErrorText.visibility = View.GONE
+            if (musicErrorText.visibility != View.GONE) musicErrorText.visibility = View.GONE
         }
 
         if (!isSeeking) {
-            videoTimeLabel.text = "${formatMs(snapshot.positionMs)} / ${formatMs(snapshot.durationMs)}"
-            musicElapsedLabel.text = formatMs(snapshot.positionMs)
-            musicDurationLabel.text = formatMs(snapshot.durationMs)
-            val prog = if (snapshot.durationMs > 0L) {
-                ((snapshot.positionMs * 1000L) / snapshot.durationMs).toInt().coerceIn(0, 1000)
-            } else 0
-            videoSeekBar.progress = prog
-            musicSeekBar.progress = prog
+            val dur = snapshot.durationMs
+            val pos = snapshot.positionMs
+            if (isSong) {
+                musicElapsedLabel.text = formatMs(pos)
+                musicDurationLabel.text = formatMs(dur)
+            } else {
+                videoTimeLabel.text = "${formatMs(pos)} / ${formatMs(dur)}"
+            }
+            val prog = if (dur > 0L) ((pos * 1000L) / dur).toInt().coerceIn(0, 1000) else 0
+            if (isSong) {
+                if (musicSeekBar.progress != prog) musicSeekBar.progress = prog
+            } else {
+                if (videoSeekBar.progress != prog) videoSeekBar.progress = prog
+            }
         }
 
         // Sync live Closed Captions overlay
@@ -1284,19 +1317,24 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
             val pos = snapshot.positionMs
             val cue = activeCaptionCues.firstOrNull { pos in it.startMs..it.endMs }
             if (cue != null) {
-                captionOverlay.text = cue.text
-                captionOverlay.visibility = View.VISIBLE
-            } else {
+                if (captionOverlay.text != cue.text) captionOverlay.text = cue.text
+                if (captionOverlay.visibility != View.VISIBLE) captionOverlay.visibility = View.VISIBLE
+            } else if (captionOverlay.visibility != View.GONE) {
                 captionOverlay.visibility = View.GONE
             }
-        } else {
+        } else if (captionOverlay.visibility != View.GONE) {
             captionOverlay.visibility = View.GONE
         }
 
         updatePills(snapshot)
 
         if (item != null) {
-            updateFavoriteButtons(item.videoId)
+            val fav = prefs.isFavorite(item.videoId)
+            if (item.videoId != lastUiFavVideoId || fav != lastUiFavState) {
+                lastUiFavVideoId = item.videoId
+                lastUiFavState = fav
+                updateFavoriteButtons(item.videoId)
+            }
             if (item.videoId != lastMetaVideoId) {
                 lastMetaVideoId = item.videoId
                 isVerticalVideo = item.isShort

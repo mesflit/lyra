@@ -57,7 +57,21 @@ object NativeMediaPlayerEngine {
 
     private var mediaPlayer: MediaPlayer? = null
     private var currentHolder: SurfaceHolder? = null
+    private var attachedPlayer: MediaPlayer? = null
+    private var attachedHolder: SurfaceHolder? = null
     private var isPrepared = false
+
+    private val standardQualities = setOf(
+        "auto", "audio",
+        "144p", "240p", "360p", "480p",
+        "720p", "720p60", "1080p", "1080p60",
+        "1440p", "1440p60", "2160p", "2160p60"
+    )
+
+    private fun normalizeQuality(raw: String): String {
+        val q = raw.trim().lowercase()
+        return if (standardQualities.contains(q)) q else "auto"
+    }
 
     @Volatile
     var snapshot: PlayerSnapshot = PlayerSnapshot()
@@ -211,10 +225,16 @@ object NativeMediaPlayerEngine {
         val mp = mediaPlayer ?: return
         try {
             if (holder != null && holder.surface?.isValid == true && !snapshot.isAudioOnly) {
+                if (attachedPlayer === mp && attachedHolder === holder) return
                 mp.setDisplay(holder)
                 mp.setScreenOnWhilePlaying(true)
+                attachedPlayer = mp
+                attachedHolder = holder
             } else {
+                if (attachedPlayer === mp && attachedHolder == null) return
                 mp.setDisplay(null)
+                attachedPlayer = mp
+                attachedHolder = null
             }
         } catch (_: Throwable) {
         }
@@ -223,6 +243,8 @@ object NativeMediaPlayerEngine {
     fun detachSurface(holder: SurfaceHolder?) {
         if (currentHolder === holder) {
             currentHolder = null
+            attachedHolder = null
+            attachedPlayer = null
             try {
                 mediaPlayer?.setDisplay(null)
             } catch (_: Throwable) {
@@ -461,22 +483,23 @@ object NativeMediaPlayerEngine {
     }
 
     fun setQuality(quality: String) {
-        prefs?.preferredQuality = quality
+        val normQuality = normalizeQuality(quality)
+        prefs?.preferredQuality = normQuality
         val item = snapshot.item ?: return
         val streams = resolvedStreams ?: return
         val resumeMs = snapshot.positionMs
-        if (quality == "audio") {
+        if (normQuality == "audio") {
             setAudioOnly(true)
             return
         }
         prefs?.audioOnlyEnabled = false
         val gen = loadGeneration.get()
-        if (quality != "auto" && streams.videoFormats.isEmpty() && !streams.hlsUrl.isNullOrBlank()) {
+        if (normQuality != "auto" && streams.videoFormats.isEmpty() && !streams.hlsUrl.isNullOrBlank()) {
             ioExecutor.execute {
                 val enriched = StreamResolver.enrichHlsVariants(streams)
                 if (loadGeneration.get() != gen) return@execute
                 resolvedStreams = enriched
-                val fmt = enriched.pickBestVideo(quality) ?: return@execute
+                val fmt = enriched.pickBestVideo(normQuality) ?: return@execute
                 val url = resolvePlaybackUrl(fmt)
                 mainHandler.post {
                     if (loadGeneration.get() == gen) {
@@ -494,7 +517,7 @@ object NativeMediaPlayerEngine {
             }
             return
         }
-        val format = streams.pickBestVideo(quality) ?: return
+        val format = streams.pickBestVideo(normQuality) ?: return
         prepareMediaPlayer(
             item = item,
             streamUrl = resolvePlaybackUrl(format),
@@ -552,6 +575,10 @@ object NativeMediaPlayerEngine {
     ) {
         val gen = loadGeneration.incrementAndGet()
         val p = prefs ?: return
+        val safeQuality = normalizeQuality(preferredQuality)
+        if (safeQuality != preferredQuality && p.preferredQuality == preferredQuality) {
+            p.preferredQuality = safeQuality
+        }
 
         if (!isFailover) {
             sponsorSegments = emptyList()
@@ -570,7 +597,7 @@ object NativeMediaPlayerEngine {
                 isAudioOnly = audioOnly,
                 positionMs = seekToMs,
                 durationMs = 0L,
-                activeQuality = if (audioOnly) "Audio" else preferredQuality,
+                activeQuality = if (audioOnly) "Audio" else if (safeQuality == "auto") "Auto" else safeQuality,
                 playbackSpeed = p.defaultPlaybackSpeed,
                 isLooping = p.loopPlaybackEnabled,
                 errorMessage = null,
@@ -582,7 +609,7 @@ object NativeMediaPlayerEngine {
 
         val skipCopy = synchronized(failedSources) { failedSources.toSet() }
         // Fast-path: for Auto Video, start HLS immediately without waiting on master .m3u8 download!
-        val needHlsParseNow = audioOnly || !preferredQuality.equals("auto", ignoreCase = true)
+        val needHlsParseNow = audioOnly || !safeQuality.equals("auto", ignoreCase = true)
 
         // 1. Resolve stream URLs natively with failover skip list
         ioExecutor.execute {
@@ -605,10 +632,10 @@ object NativeMediaPlayerEngine {
                 val chosen = if (audioOnly) {
                     streams.pickBestAudio()
                 } else {
-                    streams.pickBestVideo(preferredQuality) ?: streams.pickBestAudio()
+                    streams.pickBestVideo(safeQuality) ?: streams.pickBestAudio()
                 }
                 if (chosen == null) {
-                    tryFailoverOrError(enrichedItem, audioOnly, seekToMs, preferredQuality, gen, "No playable format")
+                    tryFailoverOrError(enrichedItem, audioOnly, seekToMs, safeQuality, gen, "No playable format")
                     return@onSuccess
                 }
                 val effectiveAudioOnly = audioOnly || chosen.isAudioOnly
@@ -777,6 +804,8 @@ object NativeMediaPlayerEngine {
                 try {
                     mp.setDisplay(holder)
                     mp.setScreenOnWhilePlaying(true)
+                    attachedPlayer = mp
+                    attachedHolder = holder
                 } catch (_: Throwable) {
                 }
             }
@@ -800,11 +829,15 @@ object NativeMediaPlayerEngine {
                     return@setOnPreparedListener
                 }
                 isPrepared = true
-                // Re-attach surface if PlayerActivity created it while preparing
+                // Attach surface only if not already attached to this MediaPlayer & holder
                 val latestHolder = currentHolder
                 if (!audioOnly && latestHolder != null && latestHolder.surface?.isValid == true) {
                     try {
-                        preparedMp.setDisplay(latestHolder)
+                        if (attachedPlayer !== preparedMp || attachedHolder !== latestHolder) {
+                            preparedMp.setDisplay(latestHolder)
+                            attachedPlayer = preparedMp
+                            attachedHolder = latestHolder
+                        }
                         preparedMp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                         preparedMp.setScreenOnWhilePlaying(true)
                     } catch (_: Throwable) {
@@ -906,7 +939,21 @@ object NativeMediaPlayerEngine {
             mp.setOnErrorListener { _, what, extra ->
                 if (loadGeneration.get() != gen) return@setOnErrorListener true
                 isPrepared = false
-                // Automatically failover to the next InnerTube / fallback stream source!
+                // If localhost single-quality HLS failed, fall back instantly to direct YouTube HTTPS HLS (Auto)
+                val directHls = resolvedStreams?.hlsUrl
+                if (!audioOnly && streamUrl.startsWith("http://127.0.0.1") && !directHls.isNullOrBlank()) {
+                    prepareMediaPlayer(
+                        item = item,
+                        streamUrl = directHls,
+                        userAgent = userAgent,
+                        qualityLabel = "Auto",
+                        audioOnly = false,
+                        seekToMs = seekToMs,
+                        gen = gen
+                    )
+                    return@setOnErrorListener true
+                }
+                // Otherwise failover to the next direct YouTube InnerTube client!
                 tryFailoverOrError(
                     item = item,
                     audioOnly = audioOnly,
@@ -928,6 +975,19 @@ object NativeMediaPlayerEngine {
             mp.prepareAsync()
         } catch (t: Throwable) {
             releasePlayerInternal()
+            val directHls = resolvedStreams?.hlsUrl
+            if (!audioOnly && streamUrl.startsWith("http://127.0.0.1") && !directHls.isNullOrBlank()) {
+                prepareMediaPlayer(
+                    item = item,
+                    streamUrl = directHls,
+                    userAgent = userAgent,
+                    qualityLabel = "Auto",
+                    audioOnly = false,
+                    seekToMs = seekToMs,
+                    gen = gen
+                )
+                return
+            }
             tryFailoverOrError(
                 item = item,
                 audioOnly = audioOnly,
@@ -1000,6 +1060,8 @@ object NativeMediaPlayerEngine {
 
     private fun releasePlayerInternal() {
         isPrepared = false
+        attachedPlayer = null
+        attachedHolder = null
         AudioFxController.release()
         val mp = mediaPlayer
         mediaPlayer = null

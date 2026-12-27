@@ -140,7 +140,6 @@
     <string name="pref_language">Dil</string>
     <string name="pref_hide_shorts">Shorts Gizle</string>
     <string name="pref_hide_shorts_desc">Akışlarda ve aramalarda Shorts içeriklerini filtrele</string>
-    <string name="pref_fallback_instance">Özel Yedek Sunucu (Piped/Invidious)</string>
 
     <string name="sec_account_privacy">Google Hesabı ve Gizlilik</string>
     <string name="account_title">Google Hesabı</string>
