@@ -14,9 +14,9 @@ sha256sum -c SHA256SUMS.txt
 
 ## Security Guarantees
 
-- **HTTPS-only**: `android:usesCleartextTraffic="false"` and `MIXED_CONTENT_NEVER_ALLOW`.
-- **Zero File/Content URI Exposure**: `allowFileAccess = false` and `allowContentAccess = false`.
-- **Auth Isolation**: Google authentication cookies are stored solely in Android's system `CookieManager` and are never read, transmitted, or logged outside `isSignedInToGoogle()` presence checks.
+- **Zero WebView Surface**: Lyra contains zero `android.webkit.*` classes — eliminating Chromium WebView DOM, JavaScript bridge, and third-party cookie attack surfaces completely.
+- **HTTPS-only**: `android:usesCleartextTraffic="false"` and direct `HttpsURLConnection` networking.
+- **Zero Tracking Cookies**: Guest mode sends only the essential non-tracking `SOCS` header. When importing a Google browser session, `GoogleAuthManager` automatically strips every ad/analytics cookie (`_ga`, `IDE`, `NID`, `DSID`, etc.) before persisting only essential auth tokens in app-private storage.
 - **Privacy-Preserving SponsorBlock**: Only the first 4 hex characters of `SHA-256(videoId)` are sent to SponsorBlock.
 
 ## Reporting a Vulnerability

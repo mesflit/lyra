@@ -1,4 +1,4 @@
-package com.mesflit.lyra.media
+package com.mesflit.lyra.player
 
 import android.app.Notification
 import android.app.NotificationManager
@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.drawable.Icon
 import android.media.MediaMetadata
 import android.media.session.MediaSession
@@ -17,25 +16,19 @@ import android.os.Build
 import android.os.IBinder
 import com.mesflit.lyra.LyraApp
 import com.mesflit.lyra.R
-import com.mesflit.lyra.ui.MainActivity
-import java.net.HttpURLConnection
-import java.net.URL
+import com.mesflit.lyra.data.ImageLoader
+import com.mesflit.lyra.model.PlayerSnapshot
+import com.mesflit.lyra.ui.PlayerActivity
 import java.util.concurrent.Executors
 
 /**
- * Pure Platform-SDK media playback foreground service using android.media.session.MediaSession
- * and Notification.MediaStyle for lock-screen, notification shade, and Bluetooth headset controls.
+ * Pure Platform-SDK foreground service for background & screen-off playback using
+ * android.media.session.MediaSession and Notification.MediaStyle.
  */
 class MediaPlaybackService : Service() {
 
     private var mediaSession: MediaSession? = null
     private val artworkExecutor = Executors.newSingleThreadExecutor()
-
-    private val artworkCache = object : LinkedHashMap<String, Bitmap>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
-            return size > 8
-        }
-    }
 
     @Volatile
     private var lastArtworkUrl: String = ""
@@ -45,35 +38,23 @@ class MediaPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        NativeMediaPlayerEngine.init(this)
         initMediaSession()
     }
 
     private fun initMediaSession() {
-        val session = MediaSession(this, "LyraMediaSession")
+        val session = MediaSession(this, "LyraNativeMediaSession")
         session.setCallback(object : MediaSession.Callback() {
-            override fun onPlay() {
-                MediaPlaybackController.dispatchCommand("play")
-            }
-
-            override fun onPause() {
-                MediaPlaybackController.dispatchCommand("pause")
-            }
-
+            override fun onPlay() = NativeMediaPlayerEngine.play()
+            override fun onPause() = NativeMediaPlayerEngine.pause()
             override fun onSkipToNext() {
-                MediaPlaybackController.dispatchCommand("next")
+                NativeMediaPlayerEngine.playNext()
             }
-
             override fun onSkipToPrevious() {
-                MediaPlaybackController.dispatchCommand("prev")
+                NativeMediaPlayerEngine.playPrevious()
             }
-
-            override fun onSeekTo(pos: Long) {
-                MediaPlaybackController.dispatchCommand("seek:$pos")
-            }
-
-            override fun onStop() {
-                MediaPlaybackController.stopAll(this@MediaPlaybackService)
-            }
+            override fun onSeekTo(pos: Long) = NativeMediaPlayerEngine.seekTo(pos)
+            override fun onStop() = NativeMediaPlayerEngine.stopAndRelease()
         })
         session.isActive = true
         mediaSession = session
@@ -82,74 +63,47 @@ class MediaPlaybackService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_TOGGLE -> {
-                MediaPlaybackController.dispatchCommand("toggle")
+                NativeMediaPlayerEngine.togglePlayPause()
                 return START_NOT_STICKY
             }
             ACTION_NEXT -> {
-                MediaPlaybackController.dispatchCommand("next")
+                NativeMediaPlayerEngine.playNext()
                 return START_NOT_STICKY
             }
             ACTION_PREV -> {
-                MediaPlaybackController.dispatchCommand("prev")
+                NativeMediaPlayerEngine.playPrevious()
                 return START_NOT_STICKY
             }
             ACTION_STOP -> {
-                MediaPlaybackController.dispatchCommand("pause")
+                NativeMediaPlayerEngine.stopAndRelease()
                 stopSelfSafe()
                 return START_NOT_STICKY
             }
         }
 
-        val state = MediaPlaybackController.currentState
-        if (state.artworkUrl.isNotBlank() && state.artworkUrl != lastArtworkUrl) {
-            lastArtworkUrl = state.artworkUrl
-            loadArtworkAsync(state.artworkUrl)
+        val state = NativeMediaPlayerEngine.snapshot
+        val artUrl = state.item?.thumbnailUrl.orEmpty()
+        if (artUrl.isNotBlank() && artUrl != lastArtworkUrl) {
+            lastArtworkUrl = artUrl
+            currentBitmap = ImageLoader.getCached(artUrl)
+            if (currentBitmap == null) {
+                artworkExecutor.execute {
+                    val bmp = ImageLoader.downloadBitmapSync(artUrl)
+                    if (bmp != null && lastArtworkUrl == artUrl) {
+                        currentBitmap = bmp
+                        updateMediaSessionAndNotification(NativeMediaPlayerEngine.snapshot)
+                    }
+                }
+            }
         }
         updateMediaSessionAndNotification(state)
         return START_NOT_STICKY
     }
 
-    private fun loadArtworkAsync(url: String) {
-        synchronized(artworkCache) {
-            artworkCache[url]?.let {
-                currentBitmap = it
-                return
-            }
-        }
-        artworkExecutor.execute {
-            val bmp = try {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 5000
-                    readTimeout = 5000
-                    instanceFollowRedirects = true
-                }
-                try {
-                    if (conn.responseCode == 200) {
-                        BitmapFactory.decodeStream(conn.inputStream)
-                    } else null
-                } finally {
-                    conn.disconnect()
-                }
-            } catch (_: Throwable) {
-                null
-            }
-            if (bmp != null) {
-                synchronized(artworkCache) {
-                    artworkCache[url] = bmp
-                }
-                if (lastArtworkUrl == url) {
-                    currentBitmap = bmp
-                    updateMediaSessionAndNotification(MediaPlaybackController.currentState)
-                }
-            }
-        }
-    }
-
-    private fun updateMediaSessionAndNotification(state: MediaState) {
-        val title = state.title.ifBlank {
-            if (state.isMusic) getString(R.string.mode_music) else getString(R.string.mode_youtube)
-        }
-        val artist = state.artist.ifBlank { getString(R.string.app_name) }
+    private fun updateMediaSessionAndNotification(state: PlayerSnapshot) {
+        val item = state.item
+        val title = item?.title?.ifBlank { getString(R.string.app_name) } ?: getString(R.string.app_name)
+        val artist = item?.author?.ifBlank { getString(R.string.app_name) } ?: getString(R.string.app_name)
 
         val session = mediaSession
         if (session != null) {
@@ -164,26 +118,28 @@ class MediaPlaybackService : Service() {
                         PlaybackState.ACTION_STOP
                 )
                 .setState(
-                    if (state.isPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                    when {
+                        state.isBuffering -> PlaybackState.STATE_BUFFERING
+                        state.isPlaying -> PlaybackState.STATE_PLAYING
+                        else -> PlaybackState.STATE_PAUSED
+                    },
                     state.positionMs,
-                    if (state.isPlaying) 1.0f else 0f
+                    if (state.isPlaying) state.playbackSpeed else 0f
                 )
                 .build()
             session.setPlaybackState(pbState)
 
-            val metaBuilder = MediaMetadata.Builder()
+            val meta = MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, title)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, state.durationMs)
-            currentBitmap?.let {
-                metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
-            }
-            session.setMetadata(metaBuilder.build())
+            currentBitmap?.let { meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it) }
+            session.setMetadata(meta.build())
         }
 
         val notification = buildNotification(title, artist, state.isPlaying, session)
         try {
-            if (state.isPlaying) {
+            if (state.isPlaying || state.isBuffering) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(
                         NOTIFICATION_ID,
@@ -194,7 +150,6 @@ class MediaPlaybackService : Service() {
                     startForeground(NOTIFICATION_ID, notification)
                 }
             } else {
-                // Keep notification visible in paused state without locking foreground
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     stopForeground(STOP_FOREGROUND_DETACH)
                 } else {
@@ -214,7 +169,7 @@ class MediaPlaybackService : Service() {
         isPlaying: Boolean,
         session: MediaSession?
     ): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
+        val openIntent = Intent(this, PlayerActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val contentPi = PendingIntent.getActivity(
@@ -322,16 +277,15 @@ class MediaPlaybackService : Service() {
         private const val ACTION_PREV = "com.mesflit.lyra.MEDIA_PREV"
         private const val ACTION_STOP = "com.mesflit.lyra.MEDIA_STOP"
 
-        fun startOrUpdate(context: Context, state: MediaState) {
+        fun startOrUpdate(context: Context, state: PlayerSnapshot) {
             val intent = Intent(context, MediaPlaybackService::class.java).setAction(ACTION_UPDATE)
             try {
-                if (state.isPlaying && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if ((state.isPlaying || state.isBuffering) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
                 } else {
                     context.startService(intent)
                 }
             } catch (_: Throwable) {
-                // Gracefully ignore background FGS start restriction on Android 12+
             }
         }
 

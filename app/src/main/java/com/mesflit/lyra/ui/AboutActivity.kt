@@ -58,7 +58,7 @@ class AboutActivity : BaseActivity() {
         })
 
         body.addView(TextView(this).apply {
-            text = getString(R.string.about_summary)
+            text = getString(R.string.about_summary_native)
             textSize = 14f
             setTextColor(palette.textSecondary)
             gravity = Gravity.CENTER
@@ -76,8 +76,8 @@ class AboutActivity : BaseActivity() {
         }
 
         card.addView(infoLine(getString(R.string.about_license_label), "GNU GPL v3.0"))
-        card.addView(infoLine(getString(R.string.about_stack_label), "Pure Kotlin + Android Platform SDK (Zero third-party deps)"))
-        card.addView(infoLine(getString(R.string.about_apis_label), "SponsorBlock (SHA-256 prefix) • Return YouTube Dislike"))
+        card.addView(infoLine(getString(R.string.about_stack_label), "100% Native Kotlin • Zero WebView • Zero Dependencies (MediaPlayer + SurfaceView + InnerTube)"))
+        card.addView(infoLine(getString(R.string.about_apis_label), "YouTube InnerTube • SponsorBlock (SHA-256) • Return YouTube Dislike"))
         body.addView(card)
 
         body.addView(TextView(this).apply {
@@ -90,16 +90,8 @@ class AboutActivity : BaseActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(18)
-            }
-            background = UiDrawables.clickableCard(
-                bgColor = palette.surfaceElevated,
-                borderColor = palette.border,
-                rippleColor = palette.ripple,
-                radiusPx = dpF(12f),
-                strokePx = dp(1)
-            )
+            ).apply { topMargin = dp(18) }
+            background = UiDrawables.clickableCard(palette.surfaceElevated, palette.border, palette.ripple, dpF(12f), dp(1))
             setOnClickListener {
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/mesflit/lyra")))
@@ -113,21 +105,19 @@ class AboutActivity : BaseActivity() {
         setContentView(root)
     }
 
-    private fun infoLine(label: String, value: String): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(6), 0, dp(6))
-            addView(TextView(this@AboutActivity).apply {
-                text = label
-                textSize = 12f
-                setTextColor(palette.textSecondary)
-            })
-            addView(TextView(this@AboutActivity).apply {
-                text = value
-                textSize = 14f
-                setTextColor(palette.textPrimary)
-                setPadding(0, dp(2), 0, 0)
-            })
-        }
+    private fun infoLine(label: String, value: String): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, dp(6), 0, dp(6))
+        addView(TextView(this@AboutActivity).apply {
+            text = label
+            textSize = 12f
+            setTextColor(palette.textSecondary)
+        })
+        addView(TextView(this@AboutActivity).apply {
+            text = value
+            textSize = 14f
+            setTextColor(palette.textPrimary)
+            setPadding(0, dp(2), 0, 0)
+        })
     }
 }

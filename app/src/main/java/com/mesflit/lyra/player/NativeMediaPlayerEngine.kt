@@ -1,0 +1,811 @@
+package com.mesflit.lyra.player
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.SurfaceHolder
+import com.mesflit.lyra.LyraApp
+import com.mesflit.lyra.data.InnerTubeClient
+import com.mesflit.lyra.data.SponsorBlockClient
+import com.mesflit.lyra.data.StreamResolver
+import com.mesflit.lyra.model.MediaItem
+import com.mesflit.lyra.model.PlayerSnapshot
+import com.mesflit.lyra.model.ResolvedStreams
+import com.mesflit.lyra.model.SponsorSegment
+import com.mesflit.lyra.prefs.PrefsStore
+import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 100% Native Android MediaPlayer + SurfaceHolder playback engine (zero WebView, zero ExoPlayer).
+ * Handles Video (HLS / progressive MP4), Audio-Only (M4A / Opus), seamless background playback,
+ * real-time SponsorBlock skipping, speed/loop control, AudioFocus, headphone-unplug auto-pause,
+ * Sleep Timer, and automatic YouTube / YouTube Music Radio queues.
+ */
+object NativeMediaPlayerEngine {
+
+    interface Listener {
+        fun onSnapshotChanged(snapshot: PlayerSnapshot) {}
+        fun onVideoSizeChanged(width: Int, height: Int) {}
+        fun onQueueUpdated(queue: List<MediaItem>, currentIndex: Int) {}
+        fun onSponsorSkipped(category: String, savedSeconds: Int) {}
+        fun onSleepTimerChanged(remainingMinutes: Int) {}
+        fun onSleepTimerFinished() {}
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newFixedThreadPool(3)
+    private val listeners = CopyOnWriteArraySet<Listener>()
+    private val loadGeneration = AtomicInteger(0)
+
+    private var appContext: Context? = null
+    private var prefs: PrefsStore? = null
+    private var audioManager: AudioManager? = null
+    private var focusRequest: AudioFocusRequest? = null
+    private var noisyRegistered = false
+
+    private var mediaPlayer: MediaPlayer? = null
+    private var currentHolder: SurfaceHolder? = null
+    private var isPrepared = false
+
+    @Volatile
+    var snapshot: PlayerSnapshot = PlayerSnapshot()
+        private set
+
+    @Volatile
+    var resolvedStreams: ResolvedStreams? = null
+        private set
+
+    @Volatile
+    var videoWidth: Int = 0
+        private set
+
+    @Volatile
+    var videoHeight: Int = 0
+        private set
+
+    private val queue = ArrayList<MediaItem>()
+    private var queueIndex: Int = -1
+
+    @Volatile
+    private var sponsorSegments: List<SponsorSegment> = emptyList()
+    private val skippedSegmentKeys = HashSet<String>()
+
+    // Sleep timer state
+    private var sleepEndTimeMs: Long = 0L
+    private var sleepEndOfTrack: Boolean = false
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                pause()
+            }
+        }
+    }
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pause()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                try {
+                    mediaPlayer?.setVolume(0.25f, 0.25f)
+                } catch (_: Throwable) {
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                try {
+                    mediaPlayer?.setVolume(1f, 1f)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private val progressTicker = object : Runnable {
+        override fun run() {
+            val mp = mediaPlayer
+            if (mp != null && isPrepared) {
+                try {
+                    val pos = mp.currentPosition.toLong().coerceAtLeast(0L)
+                    val dur = mp.duration.toLong().coerceAtLeast(0L)
+                    val playing = mp.isPlaying
+                    if (playing) checkSponsorBlock(pos)
+                    updateSnapshot(
+                        snapshot.copy(
+                            isPlaying = playing,
+                            positionMs = pos,
+                            durationMs = if (dur > 0L) dur else snapshot.durationMs
+                        ),
+                        notifyService = false
+                    )
+                } catch (_: Throwable) {
+                }
+            }
+            if (sleepEndTimeMs > 0L) {
+                val rem = sleepEndTimeMs - System.currentTimeMillis()
+                if (rem <= 0L) {
+                    sleepEndTimeMs = 0L
+                    pause()
+                    listeners.forEach { it.onSleepTimerChanged(0); it.onSleepTimerFinished() }
+                }
+            }
+            if (mediaPlayer != null) {
+                mainHandler.postDelayed(this, 500L)
+            }
+        }
+    }
+
+    fun init(context: Context) {
+        val ctx = context.applicationContext
+        if (appContext != null) return
+        appContext = ctx
+        prefs = (ctx as? LyraApp)?.prefs ?: PrefsStore(ctx)
+        audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (!noisyRegistered) {
+            try {
+                val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ctx.registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    ctx.registerReceiver(noisyReceiver, filter)
+                }
+                noisyRegistered = true
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun addListener(listener: Listener) {
+        listeners.add(listener)
+        listener.onSnapshotChanged(snapshot)
+        listener.onQueueUpdated(getQueueCopy(), queueIndex)
+        if (videoWidth > 0 && videoHeight > 0) {
+            listener.onVideoSizeChanged(videoWidth, videoHeight)
+        }
+    }
+
+    fun removeListener(listener: Listener) {
+        listeners.remove(listener)
+    }
+
+    fun getQueueCopy(): List<MediaItem> = synchronized(queue) { queue.toList() }
+
+    fun attachSurface(holder: SurfaceHolder?) {
+        currentHolder = holder
+        val mp = mediaPlayer ?: return
+        try {
+            if (holder != null && !snapshot.isAudioOnly) {
+                mp.setDisplay(holder)
+            } else {
+                mp.setDisplay(null)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun detachSurface(holder: SurfaceHolder?) {
+        if (currentHolder === holder) {
+            currentHolder = null
+            try {
+                mediaPlayer?.setDisplay(null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun playItem(
+        context: Context,
+        item: MediaItem,
+        newQueue: List<MediaItem>? = null,
+        forceAudioOnly: Boolean? = null
+    ) {
+        init(context)
+        val p = prefs ?: return
+
+        synchronized(queue) {
+            if (newQueue != null && newQueue.isNotEmpty()) {
+                queue.clear()
+                queue.addAll(newQueue)
+                queueIndex = queue.indexOfFirst { it.videoId == item.videoId }.let {
+                    if (it >= 0) it else {
+                        queue.add(0, item)
+                        0
+                    }
+                }
+            } else {
+                val existing = queue.indexOfFirst { it.videoId == item.videoId }
+                if (existing >= 0) {
+                    queueIndex = existing
+                } else {
+                    queue.clear()
+                    queue.add(item)
+                    queueIndex = 0
+                }
+            }
+        }
+        notifyQueueListeners()
+
+        val audioOnly = forceAudioOnly ?: (item.isMusic || p.audioOnlyEnabled)
+        p.recordHistory(item)
+        startLoad(item, audioOnly, seekToMs = 0L, preferredQuality = p.preferredQuality)
+    }
+
+    fun playQueueIndex(index: Int) {
+        val target = synchronized(queue) {
+            if (index in queue.indices) {
+                queueIndex = index
+                queue[index]
+            } else null
+        } ?: return
+        val p = prefs ?: return
+        notifyQueueListeners()
+        p.recordHistory(target)
+        val audioOnly = target.isMusic || p.audioOnlyEnabled
+        startLoad(target, audioOnly, seekToMs = 0L, preferredQuality = p.preferredQuality)
+    }
+
+    fun playNext(): Boolean {
+        val nextIdx = synchronized(queue) {
+            if (queueIndex + 1 in queue.indices) queueIndex + 1 else -1
+        }
+        if (nextIdx >= 0) {
+            playQueueIndex(nextIdx)
+            return true
+        }
+        return false
+    }
+
+    fun playPrevious(): Boolean {
+        val pos = snapshot.positionMs
+        if (pos > 4000L) {
+            seekTo(0L)
+            return true
+        }
+        val prevIdx = synchronized(queue) {
+            if (queueIndex - 1 in queue.indices) queueIndex - 1 else -1
+        }
+        if (prevIdx >= 0) {
+            playQueueIndex(prevIdx)
+            return true
+        }
+        seekTo(0L)
+        return true
+    }
+
+    fun togglePlayPause() {
+        val mp = mediaPlayer ?: return
+        if (!isPrepared) return
+        try {
+            if (mp.isPlaying) pause() else play()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun play() {
+        val mp = mediaPlayer ?: return
+        if (!isPrepared) return
+        try {
+            requestAudioFocus()
+            mp.start()
+            applyPlaybackSpeed(snapshot.playbackSpeed)
+            updateSnapshot(snapshot.copy(isPlaying = true), notifyService = true)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun pause() {
+        val mp = mediaPlayer ?: return
+        try {
+            if (mp.isPlaying) mp.pause()
+            abandonAudioFocus()
+            updateSnapshot(snapshot.copy(isPlaying = false), notifyService = true)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        val mp = mediaPlayer ?: return
+        if (!isPrepared) return
+        try {
+            val clamped = positionMs.coerceIn(0L, snapshot.durationMs.coerceAtLeast(1L))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                mp.seekTo(clamped, MediaPlayer.SEEK_CLOSEST_SYNC)
+            } else {
+                mp.seekTo(clamped.toInt())
+            }
+            updateSnapshot(snapshot.copy(positionMs = clamped), notifyService = true)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun seekBy(deltaMs: Long) {
+        seekTo(snapshot.positionMs + deltaMs)
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 3.0f)
+        prefs?.defaultPlaybackSpeed = clamped
+        applyPlaybackSpeed(clamped)
+        updateSnapshot(snapshot.copy(playbackSpeed = clamped), notifyService = true)
+    }
+
+    fun setLooping(loop: Boolean) {
+        prefs?.loopPlaybackEnabled = loop
+        try {
+            mediaPlayer?.isLooping = loop
+        } catch (_: Throwable) {
+        }
+        updateSnapshot(snapshot.copy(isLooping = loop), notifyService = false)
+    }
+
+    fun setAudioOnly(audioOnly: Boolean) {
+        prefs?.audioOnlyEnabled = audioOnly
+        val item = snapshot.item ?: return
+        val streams = resolvedStreams ?: return
+        val resumeMs = snapshot.positionMs
+        val format = if (audioOnly) streams.pickBestAudio() else streams.pickBestVideo(prefs?.preferredQuality ?: "auto")
+        if (format != null) {
+            prepareMediaPlayer(
+                item = item,
+                streamUrl = format.url,
+                qualityLabel = if (audioOnly) "Audio (${format.qualityLabel})" else format.qualityLabel,
+                audioOnly = audioOnly,
+                seekToMs = resumeMs,
+                gen = loadGeneration.get()
+            )
+        }
+    }
+
+    fun setQuality(quality: String) {
+        prefs?.preferredQuality = quality
+        val item = snapshot.item ?: return
+        val streams = resolvedStreams ?: return
+        val resumeMs = snapshot.positionMs
+        if (quality == "audio") {
+            setAudioOnly(true)
+            return
+        }
+        prefs?.audioOnlyEnabled = false
+        val format = streams.pickBestVideo(quality) ?: return
+        prepareMediaPlayer(
+            item = item,
+            streamUrl = format.url,
+            qualityLabel = format.qualityLabel,
+            audioOnly = false,
+            seekToMs = resumeMs,
+            gen = loadGeneration.get()
+        )
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        sleepEndOfTrack = false
+        sleepEndTimeMs = if (minutes > 0) System.currentTimeMillis() + minutes * 60_000L else 0L
+        listeners.forEach { it.onSleepTimerChanged(minutes) }
+    }
+
+    fun setSleepTimerEndOfTrack() {
+        sleepEndTimeMs = 0L
+        sleepEndOfTrack = true
+        listeners.forEach { it.onSleepTimerChanged(-1) }
+    }
+
+    fun getSleepTimerRemainingMinutes(): Int {
+        if (sleepEndOfTrack) return -1
+        if (sleepEndTimeMs <= 0L) return 0
+        val rem = sleepEndTimeMs - System.currentTimeMillis()
+        return if (rem <= 0L) 0 else ((rem + 59_999L) / 60_000L).toInt()
+    }
+
+    fun stopAndRelease() {
+        loadGeneration.incrementAndGet()
+        mainHandler.removeCallbacks(progressTicker)
+        releasePlayerInternal()
+        abandonAudioFocus()
+        sleepEndTimeMs = 0L
+        sleepEndOfTrack = false
+        updateSnapshot(PlayerSnapshot(), notifyService = false)
+        appContext?.let { MediaPlaybackService.stop(it) }
+    }
+
+    private fun startLoad(item: MediaItem, audioOnly: Boolean, seekToMs: Long, preferredQuality: String) {
+        val gen = loadGeneration.incrementAndGet()
+        val p = prefs ?: return
+
+        sponsorSegments = emptyList()
+        skippedSegmentKeys.clear()
+        resolvedStreams = null
+        videoWidth = 0
+        videoHeight = 0
+
+        releasePlayerInternal()
+        updateSnapshot(
+            PlayerSnapshot(
+                item = item,
+                isPlaying = false,
+                isBuffering = true,
+                isAudioOnly = audioOnly,
+                positionMs = 0L,
+                durationMs = 0L,
+                activeQuality = if (audioOnly) "Audio" else preferredQuality,
+                playbackSpeed = p.defaultPlaybackSpeed,
+                isLooping = p.loopPlaybackEnabled,
+                errorMessage = null,
+                queueSize = synchronized(queue) { queue.size },
+                queueIndex = queueIndex
+            ),
+            notifyService = true
+        )
+
+        // 1. Resolve playable stream URLs natively
+        ioExecutor.execute {
+            val result = StreamResolver.resolve(p, item.videoId, preferMusic = item.isMusic || audioOnly)
+            if (loadGeneration.get() != gen) return@execute
+
+            result.onSuccess { streams ->
+                resolvedStreams = streams
+                val enrichedItem = item.copy(
+                    title = item.title.ifBlank { streams.title },
+                    author = item.author.ifBlank { streams.author },
+                    thumbnailUrl = item.thumbnailUrl.ifBlank { streams.thumbnailUrl }
+                )
+                val chosen = if (audioOnly) {
+                    streams.pickBestAudio()
+                } else {
+                    streams.pickBestVideo(preferredQuality) ?: streams.pickBestAudio()
+                }
+                if (chosen == null) {
+                    mainHandler.post {
+                        if (loadGeneration.get() == gen) {
+                            updateSnapshot(
+                                snapshot.copy(isBuffering = false, errorMessage = "No playable stream available"),
+                                notifyService = false
+                            )
+                        }
+                    }
+                    return@onSuccess
+                }
+                val effectiveAudioOnly = audioOnly || chosen.isAudioOnly
+                val qLabel = if (effectiveAudioOnly) "Audio • ${chosen.qualityLabel}" else chosen.qualityLabel
+                mainHandler.post {
+                    if (loadGeneration.get() == gen) {
+                        prepareMediaPlayer(
+                            item = enrichedItem,
+                            streamUrl = chosen.url,
+                            qualityLabel = qLabel,
+                            audioOnly = effectiveAudioOnly,
+                            seekToMs = seekToMs,
+                            gen = gen
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                mainHandler.post {
+                    if (loadGeneration.get() == gen) {
+                        updateSnapshot(
+                            snapshot.copy(
+                                isBuffering = false,
+                                isPlaying = false,
+                                errorMessage = err.message ?: "Stream unavailable"
+                            ),
+                            notifyService = false
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Fetch SponsorBlock segments in parallel
+        if (p.sponsorBlockEnabled) {
+            val cats = p.activeSponsorCategories()
+            if (cats.isNotEmpty()) {
+                ioExecutor.execute {
+                    val segs = SponsorBlockClient.fetchSegments(item.videoId, cats)
+                    if (loadGeneration.get() == gen) {
+                        sponsorSegments = segs
+                    }
+                }
+            }
+        }
+
+        // 3. Auto-populate Up Next / Endless Music Radio queue if near end of queue
+        val shouldLoadUpNext = synchronized(queue) { queue.size <= 1 || queueIndex >= queue.size - 1 }
+        if (shouldLoadUpNext) {
+            ioExecutor.execute {
+                val upNext = InnerTubeClient.fetchUpNext(p, item.videoId, item.isMusic)
+                if (upNext.isNotEmpty()) {
+                    synchronized(queue) {
+                        val existingIds = queue.map { it.videoId }.toHashSet()
+                        for (nextItem in upNext) {
+                            if (existingIds.add(nextItem.videoId)) {
+                                queue.add(nextItem)
+                            }
+                        }
+                    }
+                    mainHandler.post {
+                        notifyQueueListeners()
+                        updateSnapshot(
+                            snapshot.copy(
+                                queueSize = synchronized(queue) { queue.size },
+                                queueIndex = queueIndex
+                            ),
+                            notifyService = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun prepareMediaPlayer(
+        item: MediaItem,
+        streamUrl: String,
+        qualityLabel: String,
+        audioOnly: Boolean,
+        seekToMs: Long,
+        gen: Int
+    ) {
+        releasePlayerInternal()
+        isPrepared = false
+        val p = prefs
+
+        updateSnapshot(
+            snapshot.copy(
+                item = item,
+                isBuffering = true,
+                isAudioOnly = audioOnly,
+                activeQuality = qualityLabel,
+                errorMessage = null
+            ),
+            notifyService = true
+        )
+
+        val mp = MediaPlayer()
+        mediaPlayer = mp
+
+        try {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(if (audioOnly) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+            )
+
+            if (!audioOnly && currentHolder != null) {
+                try {
+                    mp.setDisplay(currentHolder)
+                } catch (_: Throwable) {
+                }
+            }
+
+            mp.setOnVideoSizeChangedListener { _, w, h ->
+                if (w > 0 && h > 0) {
+                    videoWidth = w
+                    videoHeight = h
+                    mainHandler.post {
+                        listeners.forEach { it.onVideoSizeChanged(w, h) }
+                    }
+                }
+            }
+
+            mp.setOnPreparedListener { preparedMp ->
+                if (loadGeneration.get() != gen) {
+                    try {
+                        preparedMp.release()
+                    } catch (_: Throwable) {
+                    }
+                    return@setOnPreparedListener
+                }
+                isPrepared = true
+                preparedMp.isLooping = p?.loopPlaybackEnabled ?: false
+                if (seekToMs > 0L) {
+                    try {
+                        preparedMp.seekTo(seekToMs.toInt())
+                    } catch (_: Throwable) {
+                    }
+                }
+                requestAudioFocus()
+                preparedMp.start()
+                applyPlaybackSpeed(p?.defaultPlaybackSpeed ?: 1.0f)
+
+                val dur = preparedMp.duration.toLong().coerceAtLeast(0L)
+                updateSnapshot(
+                    snapshot.copy(
+                        item = item,
+                        isPlaying = true,
+                        isBuffering = false,
+                        isAudioOnly = audioOnly,
+                        durationMs = if (dur > 0L) dur else (resolvedStreams?.durationSec ?: 0L) * 1000L,
+                        positionMs = seekToMs,
+                        activeQuality = qualityLabel,
+                        errorMessage = null
+                    ),
+                    notifyService = true
+                )
+                mainHandler.removeCallbacks(progressTicker)
+                mainHandler.postDelayed(progressTicker, 500L)
+            }
+
+            mp.setOnInfoListener { _, what, _ ->
+                when (what) {
+                    MediaPlayer.MEDIA_INFO_BUFFERING_START -> {
+                        updateSnapshot(snapshot.copy(isBuffering = true), notifyService = false)
+                    }
+                    MediaPlayer.MEDIA_INFO_BUFFERING_END -> {
+                        updateSnapshot(snapshot.copy(isBuffering = false), notifyService = false)
+                    }
+                }
+                false
+            }
+
+            mp.setOnCompletionListener {
+                if (loadGeneration.get() != gen) return@setOnCompletionListener
+                if (sleepEndOfTrack) {
+                    sleepEndOfTrack = false
+                    updateSnapshot(snapshot.copy(isPlaying = false), notifyService = true)
+                    listeners.forEach { it.onSleepTimerChanged(0); it.onSleepTimerFinished() }
+                    return@setOnCompletionListener
+                }
+                if (p?.loopPlaybackEnabled == true) {
+                    seekTo(0L)
+                    play()
+                } else if (!playNext()) {
+                    updateSnapshot(snapshot.copy(isPlaying = false), notifyService = true)
+                }
+            }
+
+            mp.setOnErrorListener { _, what, extra ->
+                if (loadGeneration.get() != gen) return@setOnErrorListener true
+                isPrepared = false
+                updateSnapshot(
+                    snapshot.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        errorMessage = "Playback error ($what/$extra)"
+                    ),
+                    notifyService = true
+                )
+                true
+            }
+
+            val ctx = appContext
+            if (ctx != null) {
+                val headers = mapOf(
+                    "User-Agent" to "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L) gzip"
+                )
+                mp.setDataSource(ctx, android.net.Uri.parse(streamUrl), headers)
+            } else {
+                mp.setDataSource(streamUrl)
+            }
+            mp.prepareAsync()
+        } catch (t: Throwable) {
+            releasePlayerInternal()
+            updateSnapshot(
+                snapshot.copy(
+                    isPlaying = false,
+                    isBuffering = false,
+                    errorMessage = t.message ?: "Failed to prepare stream"
+                ),
+                notifyService = false
+            )
+        }
+    }
+
+    private fun checkSponsorBlock(positionMs: Long) {
+        val segs = sponsorSegments
+        if (segs.isEmpty()) return
+        val sec = positionMs / 1000.0
+        for (seg in segs) {
+            val key = "${seg.startSec}:${seg.endSec}"
+            if (!skippedSegmentKeys.contains(key) && sec >= seg.startSec && sec < seg.endSec - 0.35) {
+                skippedSegmentKeys.add(key)
+                val saved = (seg.endSec - sec).toInt().coerceAtLeast(1)
+                seekTo((seg.endSec * 1000.0).toLong())
+                prefs?.recordSponsorSkipped(saved)
+                mainHandler.post {
+                    listeners.forEach { it.onSponsorSkipped(seg.category, saved) }
+                }
+                break
+            }
+        }
+    }
+
+    private fun applyPlaybackSpeed(speed: Float) {
+        val mp = mediaPlayer ?: return
+        if (!isPrepared) return
+        try {
+            val params = mp.playbackParams
+            params.speed = speed
+            mp.playbackParams = params
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun releasePlayerInternal() {
+        isPrepared = false
+        val mp = mediaPlayer
+        mediaPlayer = null
+        if (mp != null) {
+            try {
+                mp.setDisplay(null)
+            } catch (_: Throwable) {
+            }
+            try {
+                mp.stop()
+            } catch (_: Throwable) {
+            }
+            try {
+                mp.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun updateSnapshot(next: PlayerSnapshot, notifyService: Boolean) {
+        snapshot = next
+        mainHandler.post {
+            listeners.forEach { it.onSnapshotChanged(next) }
+        }
+        if (notifyService) {
+            val ctx = appContext ?: return
+            val bgAllowed = prefs?.backgroundPlayEnabled ?: true
+            if (bgAllowed && next.item != null) {
+                MediaPlaybackService.startOrUpdate(ctx, next)
+            } else if (!bgAllowed) {
+                MediaPlaybackService.stop(ctx)
+            }
+        }
+    }
+
+    private fun notifyQueueListeners() {
+        val copy = getQueueCopy()
+        val idx = queueIndex
+        mainHandler.post {
+            listeners.forEach { it.onQueueUpdated(copy, idx) }
+        }
+    }
+
+    private fun requestAudioFocus() {
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener(focusListener)
+                    .build().also { focusRequest = it }
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                focusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(focusListener)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+}

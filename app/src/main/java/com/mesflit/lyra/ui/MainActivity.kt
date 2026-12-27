@@ -1,138 +1,119 @@
 package com.mesflit.lyra.ui
 
 import android.Manifest
-import android.annotation.SuppressLint
-import android.app.AlertDialog
-import android.app.PendingIntent
-import android.app.PictureInPictureParams
-import android.app.RemoteAction
-import android.content.BroadcastReceiver
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PorterDuff
 import android.graphics.Typeface
-import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Message
-import android.util.Rational
+import android.text.Editable
+import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsets
-import android.view.WindowInsetsController
-import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.BaseAdapter
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.TextView
-import android.widget.Toast
 import com.mesflit.lyra.R
-import com.mesflit.lyra.engine.AdBlockEngine
-import com.mesflit.lyra.engine.BlockVerdict
-import com.mesflit.lyra.engine.CookiePrivacyManager
-import com.mesflit.lyra.engine.DislikeClient
-import com.mesflit.lyra.engine.ScriptInjector
-import com.mesflit.lyra.engine.SponsorBlockClient
-import com.mesflit.lyra.engine.UserAgentProvider
-import com.mesflit.lyra.media.MediaPlaybackController
-import com.mesflit.lyra.media.MediaState
+import com.mesflit.lyra.data.ImageLoader
+import com.mesflit.lyra.data.InnerTubeClient
+import com.mesflit.lyra.model.MediaItem
+import com.mesflit.lyra.model.PlayerSnapshot
+import com.mesflit.lyra.player.NativeMediaPlayerEngine
 import com.mesflit.lyra.prefs.PrefsStore
-import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
-class MainActivity : BaseActivity(), MediaPlaybackController.CommandListener {
+class MainActivity : BaseActivity(), NativeMediaPlayerEngine.Listener {
 
-    private lateinit var rootLayout: LinearLayout
-    private lateinit var webContainer: FrameLayout
-    private lateinit var fullscreenContainer: FrameLayout
-    private lateinit var progressBar: ProgressBar
-    private lateinit var bottomBar: LinearLayout
-    private lateinit var toastPill: TextView
+    private lateinit var searchInput: EditText
+    private lateinit var btnClearSearch: ImageButton
+    private lateinit var btnAccount: ImageButton
+    private lateinit var suggestionsBox: LinearLayout
+    private lateinit var chipsRow: LinearLayout
+    private lateinit var listView: ListView
+    private lateinit var loadingSpinner: ProgressBar
+    private lateinit var emptyLabel: TextView
 
-    private lateinit var btnTabYoutube: LinearLayout
-    private lateinit var btnTabMusic: LinearLayout
-    private lateinit var ytTabIcon: ImageView
-    private lateinit var ytTabLabel: TextView
-    private lateinit var musicTabIcon: ImageView
-    private lateinit var musicTabLabel: TextView
-    private lateinit var btnAudioOnly: ImageButton
-    private lateinit var btnTools: ImageButton
+    // Mini-player bar
+    private lateinit var miniPlayerBar: LinearLayout
+    private lateinit var miniThumb: ImageView
+    private lateinit var miniTitle: TextView
+    private lateinit var miniAuthor: TextView
+    private lateinit var miniPlayBtn: ImageButton
 
-    private var youtubeWebView: LyraWebView? = null
-    private var musicWebView: LyraWebView? = null
+    // Bottom tabs
+    private lateinit var tabYoutube: LinearLayout
+    private lateinit var tabMusic: LinearLayout
+    private lateinit var tabLibrary: LinearLayout
+    private lateinit var ytIcon: ImageView
+    private lateinit var ytLabel: TextView
+    private lateinit var musicIcon: ImageView
+    private lateinit var musicLabel: TextView
+    private lateinit var libIcon: ImageView
+    private lateinit var libLabel: TextView
+
+    private val feedItems = ArrayList<MediaItem>()
+    private lateinit var feedAdapter: MediaFeedAdapter
+    private val ioExecutor = Executors.newFixedThreadPool(3)
+    private val feedGeneration = AtomicInteger(0)
+    private val suggestionGeneration = AtomicInteger(0)
+
     private var currentMode: String = PrefsStore.MODE_YOUTUBE
-
-    private var customView: View? = null
-    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
-    private var savedOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-
-    private val bgExecutor = Executors.newFixedThreadPool(2)
+    private var activeChipIndex: Int = 0
     private var lastAppliedTheme: String = ""
     private var lastAppliedLanguage: String = ""
-    private var lastMusicDesktop: Boolean = true
-    private var notifPermissionRequested = false
-    private var pipReceiverRegistered = false
+    private var notifAsked = false
 
-    private val hideToastRunnable = Runnable {
-        toastPill.animate().alpha(0f).setDuration(220).withEndAction {
-            toastPill.visibility = View.GONE
-        }.start()
-    }
-
-    private val pipActionReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                ACTION_PIP_TOGGLE -> MediaPlaybackController.dispatchCommand("toggle")
-                ACTION_PIP_NEXT -> MediaPlaybackController.dispatchCommand("next")
-                ACTION_PIP_PREV -> MediaPlaybackController.dispatchCommand("prev")
+    private val suggestionDebounce = Runnable {
+        val q = searchInput.text?.toString()?.trim().orEmpty()
+        if (q.length < 2) {
+            suggestionsBox.visibility = View.GONE
+            return@Runnable
+        }
+        val gen = suggestionGeneration.incrementAndGet()
+        ioExecutor.execute {
+            val list = InnerTubeClient.fetchSuggestions(q)
+            mainHandler.post {
+                if (suggestionGeneration.get() == gen && searchInput.hasFocus()) {
+                    renderSuggestions(list)
+                }
             }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NativeMediaPlayerEngine.init(this)
         lastAppliedTheme = prefs.themeMode
         lastAppliedLanguage = prefs.languageCode
-        lastMusicDesktop = prefs.musicDesktopLayout
-
-        CookiePrivacyManager.applyEssentialConsentCookie(prefs.cookieConsentBlockEnabled)
-        MediaPlaybackController.attach(this, this)
-        registerPipReceiver()
 
         buildLayout()
         applySystemBarStyle(palette.isDark)
+        NativeMediaPlayerEngine.addListener(this)
 
-        val routed = resolveIntentTarget(intent)
-        if (routed != null) {
-            switchMode(routed.first, routed.second)
-        } else {
-            switchMode(prefs.lastMode, null)
+        if (!handleIncomingIntent(intent)) {
+            switchMode(prefs.lastMode, reloadFeed = true)
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val routed = resolveIntentTarget(intent)
-        if (routed != null) {
-            switchMode(routed.first, routed.second)
-        }
+        handleIncomingIntent(intent)
     }
 
     override fun onResume() {
@@ -141,272 +122,314 @@ class MainActivity : BaseActivity(), MediaPlaybackController.CommandListener {
             recreate()
             return
         }
-
-        youtubeWebView?.keepAliveInBackground = prefs.backgroundPlayEnabled
-        musicWebView?.keepAliveInBackground = prefs.backgroundPlayEnabled
-
-        if (prefs.musicDesktopLayout != lastMusicDesktop) {
-            lastMusicDesktop = prefs.musicDesktopLayout
-            musicWebView?.let { wv ->
-                wv.settings.userAgentString = if (prefs.musicDesktopLayout) {
-                    UserAgentProvider.desktopChromeUserAgent(this)
-                } else {
-                    UserAgentProvider.mobileChromeUserAgent(this)
-                }
-                wv.reload()
-            }
+        updateAccountIndicator()
+        if (currentMode == PrefsStore.MODE_LIBRARY) {
+            loadLibraryChip(activeChipIndex)
         }
-
-        CookiePrivacyManager.applyEssentialConsentCookie(prefs.cookieConsentBlockEnabled)
-        pushLiveConfigToWebViews()
-        updateQuickButtonsVisual()
-
-        // Handle sign-in request triggered from SettingsActivity
-        if (pendingSignInRedirect) {
-            pendingSignInRedirect = false
-            openGoogleSignIn()
-        }
-        if (pendingReloadAfterCookieAction) {
-            pendingReloadAfterCookieAction = false
-            activeWebView()?.reload()
-        }
-    }
-
-    override fun onPause() {
-        CookiePrivacyManager.flushCookies()
-        if (!prefs.backgroundPlayEnabled && !isInPictureInPictureMode) {
-            youtubeWebView?.onPause()
-            musicWebView?.onPause()
-        }
-        super.onPause()
-    }
-
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        if (prefs.pipAutoEnterEnabled &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            currentMode == PrefsStore.MODE_YOUTUBE &&
-            MediaPlaybackController.currentState.isPlaying &&
-            !prefs.audioOnlyEnabled
-        ) {
-            enterPipModeSafe()
-        }
-    }
-
-    override fun onPictureInPictureModeChanged(
-        isInPictureInPictureMode: Boolean,
-        newConfig: Configuration
-    ) {
-        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        bottomBar.visibility = if (isInPictureInPictureMode || customView != null) View.GONE else View.VISIBLE
-        if (isInPictureInPictureMode) {
-            toastPill.visibility = View.GONE
-        }
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (customView != null) {
-            exitFullscreen()
-            return
-        }
-        val wv = activeWebView()
-        if (wv != null && wv.canGoBack()) {
-            wv.goBack()
-            return
-        }
-        @Suppress("DEPRECATION")
-        super.onBackPressed()
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacks(hideToastRunnable)
-        MediaPlaybackController.detach(this)
-        if (pipReceiverRegistered) {
-            try {
-                unregisterReceiver(pipActionReceiver)
-            } catch (_: Throwable) {
-            }
-            pipReceiverRegistered = false
-        }
-        if (isFinishing && !prefs.backgroundPlayEnabled) {
-            MediaPlaybackController.stopAll(this)
-        }
-        bgExecutor.shutdownNow()
-        destroyWebView(youtubeWebView)
-        destroyWebView(musicWebView)
+        mainHandler.removeCallbacks(suggestionDebounce)
+        NativeMediaPlayerEngine.removeListener(this)
+        ioExecutor.shutdownNow()
         super.onDestroy()
     }
 
-    private fun destroyWebView(wv: WebView?) {
-        if (wv == null) return
-        try {
-            (wv.parent as? ViewGroup)?.removeView(wv)
-            wv.removeJavascriptInterface("LyraBridge")
-            wv.stopLoading()
-            wv.destroy()
-        } catch (_: Throwable) {
-        }
-    }
-
     private fun buildLayout() {
-        val outerFrame = FrameLayout(this).apply {
-            setBackgroundColor(palette.bg)
-        }
-
-        rootLayout = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(palette.bg)
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
         }
+        applyRootInsetsPadding(root, applyTop = true, applyBottom = true)
 
-        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2))
-            max = 100
-            visibility = View.GONE
-            progressDrawable.setColorFilter(palette.accentYoutube, PorterDuff.Mode.SRC_IN)
-        }
-        rootLayout.addView(progressBar)
-
-        webContainer = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        // Top Header + Search Bar
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(8), dp(6))
             setBackgroundColor(palette.bg)
         }
 
-        toastPill = TextView(this).apply {
-            textSize = 12.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(palette.textPrimary)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = UiDrawables.card(
-                bgColor = palette.surfaceElevated,
-                borderColor = palette.accentShield,
-                radiusPx = dpF(20f),
-                strokePx = dp(1)
-            )
-            visibility = View.GONE
-            elevation = dpF(6f)
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ).apply {
-                bottomMargin = dp(14)
+        val searchBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(4), 0)
+            background = UiDrawables.card(palette.surface, palette.border, dpF(22f), dp(1))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                marginEnd = dp(6)
             }
         }
 
-        val contentStack = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            addView(
-                webContainer,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
-            addView(toastPill)
-        }
-        rootLayout.addView(contentStack)
-
-        // Hairline divider
-        rootLayout.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
-            setBackgroundColor(palette.border)
+        searchBox.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_search)
+            setColorFilter(palette.textSecondary, PorterDuff.Mode.SRC_IN)
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                marginEnd = dp(8)
+            }
         })
 
-        // Compact native bottom switcher & quick-tools bar
-        bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(palette.surface)
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
+        searchInput = EditText(this).apply {
+            hint = getString(R.string.search_hint)
+            setHintTextColor(palette.textSecondary)
+            setTextColor(palette.textPrimary)
+            textSize = 14.5f
+            background = null
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                    performSearch(text?.toString().orEmpty())
+                    true
+                } else false
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    btnClearSearch.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                    mainHandler.removeCallbacks(suggestionDebounce)
+                    if (!s.isNullOrBlank() && s.length >= 2) {
+                        mainHandler.postDelayed(suggestionDebounce, 260L)
+                    } else {
+                        suggestionsBox.visibility = View.GONE
+                    }
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
         }
+        searchBox.addView(searchInput)
 
-        val ytPair = createModeTab(R.drawable.ic_youtube, getString(R.string.mode_youtube)) {
-            switchMode(PrefsStore.MODE_YOUTUBE, null)
+        btnClearSearch = makeIconButton(
+            iconRes = R.drawable.ic_close,
+            contentDesc = getString(R.string.action_clear),
+            tintColor = palette.textSecondary,
+            sizeDp = 34,
+            padDp = 8
+        ) {
+            searchInput.setText("")
+            suggestionsBox.visibility = View.GONE
+            hideKeyboard()
+            loadCurrentFeed()
+        }.apply {
+            visibility = View.GONE
         }
-        btnTabYoutube = ytPair.first
-        ytTabIcon = ytPair.second
-        ytTabLabel = ytPair.third
+        searchBox.addView(btnClearSearch)
+        topBar.addView(searchBox)
 
-        val musicPair = createModeTab(R.drawable.ic_music, getString(R.string.mode_music)) {
-            switchMode(PrefsStore.MODE_MUSIC, null)
-        }
-        btnTabMusic = musicPair.first
-        musicTabIcon = musicPair.second
-        musicTabLabel = musicPair.third
-
-        bottomBar.addView(btnTabYoutube, LinearLayout.LayoutParams(0, dp(40), 1f).apply {
-            marginEnd = dp(4)
-        })
-        bottomBar.addView(btnTabMusic, LinearLayout.LayoutParams(0, dp(40), 1f).apply {
-            marginEnd = dp(6)
-        })
-
-        btnAudioOnly = makeIconButton(
-            iconRes = R.drawable.ic_headphones,
-            contentDesc = getString(R.string.cd_audio_only),
+        btnAccount = makeIconButton(
+            iconRes = R.drawable.ic_account,
+            contentDesc = getString(R.string.account_title),
             tintColor = palette.textSecondary,
             sizeDp = 40,
-            padDp = 9
+            padDp = 8
         ) {
-            prefs.audioOnlyEnabled = !prefs.audioOnlyEnabled
-            updateQuickButtonsVisual()
-            pushLiveConfigToWebViews()
-            showPillToast(
-                getString(
-                    if (prefs.audioOnlyEnabled) R.string.toast_audio_only_on
-                    else R.string.toast_audio_only_off
-                )
-            )
+            startActivity(Intent(this, AccountActivity::class.java))
         }
-        bottomBar.addView(btnAudioOnly)
-
-        btnTools = makeIconButton(
-            iconRes = R.drawable.ic_tune,
-            contentDesc = getString(R.string.cd_quick_tools),
-            tintColor = palette.textSecondary,
-            sizeDp = 40,
-            padDp = 9
-        ) {
-            showQuickControlsDialog()
-        }
-        bottomBar.addView(btnTools)
+        topBar.addView(btnAccount)
 
         val btnSettings = makeIconButton(
             iconRes = R.drawable.ic_settings,
             contentDesc = getString(R.string.cd_settings),
             tintColor = palette.textSecondary,
             sizeDp = 40,
-            padDp = 9
+            padDp = 8
         ) {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
-        bottomBar.addView(btnSettings)
+        topBar.addView(btnSettings)
+        root.addView(topBar)
 
-        rootLayout.addView(bottomBar)
-        applyRootInsetsPadding(rootLayout, applyTop = true, applyBottom = true)
+        // Autocomplete Suggestions Dropdown
+        suggestionsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(palette.surface)
+            visibility = View.GONE
+        }
+        root.addView(suggestionsBox)
 
-        fullscreenContainer = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
+        // Category Chips Row
+        val chipsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(dp(12), dp(2), dp(12), dp(6))
+        }
+        chipsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        chipsScroll.addView(chipsRow)
+        root.addView(chipsScroll)
+
+        // Main Feed Stack
+        val contentStack = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+
+        feedAdapter = MediaFeedAdapter()
+        listView = ListView(this).apply {
+            adapter = feedAdapter
+            divider = null
+            dividerHeight = 0
+            setSelector(android.R.color.transparent)
+            setPadding(0, dp(4), 0, dp(12))
+            clipToPadding = false
+            setOnItemClickListener { _, _, position, _ ->
+                val item = feedItems.getOrNull(position) ?: return@setOnItemClickListener
+                openInNativePlayer(item, feedItems.toList())
+            }
+        }
+        contentStack.addView(
+            listView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+
+        loadingSpinner = ProgressBar(this).apply {
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(dp(38), dp(38), Gravity.CENTER)
+        }
+        contentStack.addView(loadingSpinner)
+
+        emptyLabel = TextView(this).apply {
+            textSize = 14f
+            setTextColor(palette.textSecondary)
+            gravity = Gravity.CENTER
+            setPadding(dp(28), dp(28), dp(28), dp(28))
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
             )
         }
+        contentStack.addView(emptyLabel)
+        root.addView(contentStack)
 
-        outerFrame.addView(rootLayout)
-        outerFrame.addView(fullscreenContainer)
-        setContentView(outerFrame)
-        updateQuickButtonsVisual()
+        // Persistent Mini-Player Bar
+        miniPlayerBar = buildMiniPlayerBar()
+        root.addView(miniPlayerBar)
+
+        // Divider + Bottom Navigation Bar
+        root.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+            setBackgroundColor(palette.border)
+        })
+
+        val bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(palette.surface)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54))
+        }
+
+        val ytT = makeBottomTab(R.drawable.ic_youtube, getString(R.string.mode_youtube)) {
+            switchMode(PrefsStore.MODE_YOUTUBE, reloadFeed = true)
+        }
+        tabYoutube = ytT.first; ytIcon = ytT.second; ytLabel = ytT.third
+
+        val musT = makeBottomTab(R.drawable.ic_music, getString(R.string.mode_music)) {
+            switchMode(PrefsStore.MODE_MUSIC, reloadFeed = true)
+        }
+        tabMusic = musT.first; musicIcon = musT.second; musicLabel = musT.third
+
+        val libT = makeBottomTab(R.drawable.ic_library, getString(R.string.mode_library)) {
+            switchMode(PrefsStore.MODE_LIBRARY, reloadFeed = true)
+        }
+        tabLibrary = libT.first; libIcon = libT.second; libLabel = libT.third
+
+        bottomBar.addView(tabYoutube, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(4) })
+        bottomBar.addView(tabMusic, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(4) })
+        bottomBar.addView(tabLibrary, LinearLayout.LayoutParams(0, dp(42), 1f))
+        root.addView(bottomBar)
+
+        setContentView(root)
+        updateAccountIndicator()
     }
 
-    private fun createModeTab(
+    private fun buildMiniPlayerBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(palette.surfaceElevated)
+            setPadding(dp(10), dp(6), dp(6), dp(6))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, PlayerActivity::class.java))
+            }
+        }
+
+        miniThumb = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(palette.bg)
+            layoutParams = LinearLayout.LayoutParams(dp(52), dp(36)).apply {
+                marginEnd = dp(10)
+            }
+        }
+        bar.addView(miniThumb)
+
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+        miniTitle = TextView(this).apply {
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(palette.textPrimary)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        miniAuthor = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(palette.textSecondary)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        textCol.addView(miniTitle)
+        textCol.addView(miniAuthor)
+        bar.addView(textCol)
+
+        miniPlayBtn = makeIconButton(
+            iconRes = R.drawable.ic_play,
+            contentDesc = getString(R.string.cd_play),
+            tintColor = palette.textPrimary,
+            sizeDp = 38,
+            padDp = 8
+        ) {
+            NativeMediaPlayerEngine.togglePlayPause()
+        }
+        bar.addView(miniPlayBtn)
+
+        bar.addView(
+            makeIconButton(
+                iconRes = R.drawable.ic_next,
+                contentDesc = getString(R.string.cd_next),
+                tintColor = palette.textSecondary,
+                sizeDp = 36,
+                padDp = 8
+            ) {
+                NativeMediaPlayerEngine.playNext()
+            }
+        )
+
+        bar.addView(
+            makeIconButton(
+                iconRes = R.drawable.ic_close,
+                contentDesc = getString(R.string.cd_stop),
+                tintColor = palette.textSecondary,
+                sizeDp = 34,
+                padDp = 8
+            ) {
+                NativeMediaPlayerEngine.stopAndRelease()
+            }
+        )
+
+        return bar
+    }
+
+    private fun makeBottomTab(
         iconRes: Int,
         labelText: String,
         onClick: () -> Unit
@@ -426,9 +449,9 @@ class MainActivity : BaseActivity(), MediaPlaybackController.CommandListener {
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            isFocusable = true
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             isClickable = true
+            isFocusable = true
             addView(icon)
             addView(label)
             setOnClickListener { onClick() }
@@ -436,739 +459,468 @@ class MainActivity : BaseActivity(), MediaPlaybackController.CommandListener {
         return Triple(pill, icon, label)
     }
 
-    private fun updateModeTabsVisual() {
-        val ytActive = currentMode == PrefsStore.MODE_YOUTUBE
-        val ytAccent = palette.accentYoutube
-        val musicAccent = palette.accentMusic
+    private fun switchMode(mode: String, reloadFeed: Boolean) {
+        currentMode = mode
+        prefs.lastMode = mode
+        activeChipIndex = 0
+        suggestionsBox.visibility = View.GONE
+        updateTabsVisual()
+        rebuildChips()
+        if (reloadFeed) loadCurrentFeed()
+    }
 
-        btnTabYoutube.background = UiDrawables.clickableCard(
-            bgColor = if (ytActive) withAlpha(ytAccent, 0x26) else Color.TRANSPARENT,
-            borderColor = if (ytActive) withAlpha(ytAccent, 0x80) else Color.TRANSPARENT,
+    private fun updateTabsVisual() {
+        styleTab(tabYoutube, ytIcon, ytLabel, currentMode == PrefsStore.MODE_YOUTUBE, palette.accentYoutube)
+        styleTab(tabMusic, musicIcon, musicLabel, currentMode == PrefsStore.MODE_MUSIC, palette.accentMusic)
+        styleTab(tabLibrary, libIcon, libLabel, currentMode == PrefsStore.MODE_LIBRARY, palette.accentShield)
+    }
+
+    private fun styleTab(pill: LinearLayout, icon: ImageView, label: TextView, active: Boolean, accent: Int) {
+        pill.background = UiDrawables.clickableCard(
+            bgColor = if (active) withAlpha(accent, 0x26) else Color.TRANSPARENT,
+            borderColor = if (active) withAlpha(accent, 0x80) else Color.TRANSPARENT,
             rippleColor = palette.ripple,
             radiusPx = dpF(12f),
-            strokePx = if (ytActive) dp(1) else 0
+            strokePx = if (active) dp(1) else 0
         )
-        ytTabIcon.setColorFilter(if (ytActive) ytAccent else palette.textSecondary, PorterDuff.Mode.SRC_IN)
-        ytTabLabel.setTextColor(if (ytActive) palette.textPrimary else palette.textSecondary)
-
-        btnTabMusic.background = UiDrawables.clickableCard(
-            bgColor = if (!ytActive) withAlpha(musicAccent, 0x26) else Color.TRANSPARENT,
-            borderColor = if (!ytActive) withAlpha(musicAccent, 0x80) else Color.TRANSPARENT,
-            rippleColor = palette.ripple,
-            radiusPx = dpF(12f),
-            strokePx = if (!ytActive) dp(1) else 0
-        )
-        musicTabIcon.setColorFilter(if (!ytActive) musicAccent else palette.textSecondary, PorterDuff.Mode.SRC_IN)
-        musicTabLabel.setTextColor(if (!ytActive) palette.textPrimary else palette.textSecondary)
-
-        progressBar.progressDrawable.setColorFilter(
-            if (ytActive) ytAccent else musicAccent,
-            PorterDuff.Mode.SRC_IN
-        )
+        icon.setColorFilter(if (active) accent else palette.textSecondary, PorterDuff.Mode.SRC_IN)
+        label.setTextColor(if (active) palette.textPrimary else palette.textSecondary)
     }
 
-    private fun updateQuickButtonsVisual() {
-        val audioActive = prefs.audioOnlyEnabled
-        btnAudioOnly.setColorFilter(
-            if (audioActive) palette.accentShield else palette.textSecondary,
-            PorterDuff.Mode.SRC_IN
-        )
-        val timerActive = MediaPlaybackController.getSleepTimerRemainingMinutes() != 0
-        btnTools.setColorFilter(
-            if (timerActive || prefs.loopPlaybackEnabled || prefs.defaultPlaybackSpeed != 1.0f) {
-                palette.accentMusic
-            } else {
-                palette.textSecondary
-            },
-            PorterDuff.Mode.SRC_IN
-        )
-    }
-
-    private fun switchMode(targetMode: String, explicitUrl: String?) {
-        val isMusic = targetMode == PrefsStore.MODE_MUSIC
-        val previous = activeWebView()
-
-        // Pause inactive tab when switching modes so audio streams never overlap
-        if (targetMode != currentMode && previous != null) {
-            previous.evaluateJavascript("if(window.__lyraControl){window.__lyraControl('pause');}", null)
-        }
-
-        currentMode = targetMode
-        prefs.lastMode = targetMode
-        updateModeTabsVisual()
-
-        val targetWebView = if (isMusic) {
-            ensureMusicWebView()
-        } else {
-            ensureYoutubeWebView()
-        }
-
-        youtubeWebView?.visibility = if (!isMusic) View.VISIBLE else View.GONE
-        musicWebView?.visibility = if (isMusic) View.VISIBLE else View.GONE
-
-        if (!explicitUrl.isNullOrBlank()) {
-            targetWebView.loadUrl(explicitUrl)
-        } else if (targetWebView.url.isNullOrBlank()) {
-            targetWebView.loadUrl(if (isMusic) URL_MUSIC else URL_YOUTUBE)
-        } else if (targetMode == currentMode) {
-            // Tapping active tab when already visible stays on current page
-        }
-    }
-
-    private fun activeWebView(): LyraWebView? {
-        return if (currentMode == PrefsStore.MODE_MUSIC) musicWebView else youtubeWebView
-    }
-
-    private fun ensureYoutubeWebView(): LyraWebView {
-        youtubeWebView?.let { return it }
-        val wv = createConfiguredWebView(isMusic = false)
-        youtubeWebView = wv
-        webContainer.addView(
-            wv,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
+    private fun rebuildChips() {
+        chipsRow.removeAllViews()
+        val chips = when (currentMode) {
+            PrefsStore.MODE_YOUTUBE -> listOf(
+                getString(R.string.chip_home),
+                getString(R.string.chip_music),
+                getString(R.string.chip_tech),
+                getString(R.string.chip_gaming),
+                getString(R.string.chip_science),
+                getString(R.string.chip_podcasts)
             )
-        )
-        return wv
-    }
-
-    private fun ensureMusicWebView(): LyraWebView {
-        musicWebView?.let { return it }
-        val wv = createConfiguredWebView(isMusic = true)
-        musicWebView = wv
-        webContainer.addView(
-            wv,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
+            PrefsStore.MODE_MUSIC -> listOf(
+                getString(R.string.chip_explore),
+                "Top Hits",
+                "Lo-Fi",
+                "Rock",
+                "Electronic",
+                "Jazz",
+                "Türkçe Pop"
             )
-        )
-        return wv
+            else -> listOf(
+                getString(R.string.chip_favorites),
+                getString(R.string.chip_history),
+                getString(R.string.chip_subscriptions)
+            )
+        }
+
+        val activeAccent = when (currentMode) {
+            PrefsStore.MODE_MUSIC -> palette.accentMusic
+            PrefsStore.MODE_LIBRARY -> palette.accentShield
+            else -> palette.accentYoutube
+        }
+
+        chips.forEachIndexed { idx, title ->
+            val selected = idx == activeChipIndex
+            val chip = TextView(this).apply {
+                text = title
+                textSize = 12.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(if (selected) palette.textPrimary else palette.textSecondary)
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                background = UiDrawables.clickableCard(
+                    bgColor = if (selected) withAlpha(activeAccent, 0x33) else palette.surface,
+                    borderColor = if (selected) activeAccent else palette.border,
+                    rippleColor = palette.ripple,
+                    radiusPx = dpF(16f),
+                    strokePx = dp(1)
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = dp(8)
+                }
+                setOnClickListener {
+                    activeChipIndex = idx
+                    rebuildChips()
+                    loadChip(idx, title)
+                }
+            }
+            chipsRow.addView(chip)
+        }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun createConfiguredWebView(isMusic: Boolean): LyraWebView {
-        val wv = LyraWebView(this).apply {
-            keepAliveInBackground = prefs.backgroundPlayEnabled
-            setBackgroundColor(palette.bg)
-            isVerticalScrollBarEnabled = false
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
+    private fun loadCurrentFeed() {
+        loadChip(activeChipIndex, "")
+    }
+
+    private fun loadChip(idx: Int, label: String) {
+        if (currentMode == PrefsStore.MODE_LIBRARY) {
+            loadLibraryChip(idx)
+            return
         }
-
-        val cm = CookieManager.getInstance()
-        cm.setAcceptCookie(true)
-        cm.setAcceptThirdPartyCookies(wv, true)
-
-        wv.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            javaScriptCanOpenWindowsAutomatically = true
-            setSupportMultipleWindows(true)
-            allowFileAccess = false
-            allowContentAccess = false
-            builtInZoomControls = false
-            displayZoomControls = false
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            cacheMode = WebSettings.LOAD_DEFAULT
-            userAgentString = if (isMusic && prefs.musicDesktopLayout) {
-                UserAgentProvider.desktopChromeUserAgent(this@MainActivity)
-            } else {
-                UserAgentProvider.mobileChromeUserAgent(this@MainActivity)
-            }
-        }
-
-        wv.addJavascriptInterface(LyraJsBridge(isMusic), "LyraBridge")
-
-        wv.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): WebResourceResponse? {
-                val uri = request?.url ?: return null
-                return when (
-                    AdBlockEngine.evaluate(
-                        uri = uri,
-                        adBlockEnabled = prefs.adBlockEnabled,
-                        trackerBlockEnabled = prefs.trackerBlockEnabled
-                    )
-                ) {
-                    BlockVerdict.BLOCK_AD -> {
-                        prefs.incrementAdsBlocked(1L)
-                        AdBlockEngine.emptyBlockedResponse(uri)
+        val gen = feedGeneration.incrementAndGet()
+        setLoading(true)
+        ioExecutor.execute {
+            val items = when (currentMode) {
+                PrefsStore.MODE_YOUTUBE -> {
+                    when (idx) {
+                        0 -> InnerTubeClient.fetchYouTubeHome(prefs)
+                        1 -> InnerTubeClient.searchYouTube(prefs, "official music videos 2026")
+                        2 -> InnerTubeClient.searchYouTube(prefs, "technology review programming 2026")
+                        3 -> InnerTubeClient.searchYouTube(prefs, "gaming gameplay highlights 2026")
+                        4 -> InnerTubeClient.searchYouTube(prefs, "science documentary space physics")
+                        else -> InnerTubeClient.searchYouTube(prefs, "podcast full episode interview")
                     }
-                    BlockVerdict.BLOCK_TRACKER -> {
-                        prefs.incrementTrackersBlocked(1L)
-                        AdBlockEngine.emptyBlockedResponse(uri)
+                }
+                else -> {
+                    when (idx) {
+                        0 -> InnerTubeClient.fetchMusicHome(prefs)
+                        else -> InnerTubeClient.searchMusic(prefs, label.ifBlank { "top hits" })
                     }
-                    BlockVerdict.ALLOW -> null
                 }
             }
-
-            override fun shouldOverrideUrlLoading(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): Boolean {
-                val uri = request?.url ?: return false
-                val scheme = uri.scheme?.lowercase() ?: return true
-
-                // Block intent:// "Open in YouTube App" redirects
-                if (scheme == "intent" || scheme == "vnd.youtube" || scheme == "vnd.youtube.music") {
-                    return true
-                }
-                if (scheme != "https" && scheme != "http") {
-                    return true
-                }
-
-                val urlStr = uri.toString()
-                val host = uri.host?.lowercase() ?: return false
-
-                // Keep YouTube, YouTube Music, and Google Auth flows inside Lyra
-                if (host == "youtube.com" || host.endsWith(".youtube.com") ||
-                    host == "youtu.be" ||
-                    host == "accounts.google.com" ||
-                    host == "myaccount.google.com" ||
-                    host == "gds.google.com" ||
-                    host == "consent.google.com" ||
-                    host == "consent.youtube.com" ||
-                    host == "accounts.youtube.com" ||
-                    host.endsWith(".google.com") && urlStr.contains("signin", ignoreCase = true)
-                ) {
-                    // Convert youtu.be/ID into m.youtube.com/watch?v=ID cleanly
-                    if (host == "youtu.be") {
-                        val normalized = normalizeYouTubeUrl(urlStr)
-                        view?.loadUrl(normalized)
-                        return true
-                    }
-                    return false
-                }
-
-                // Open external third-party links in system browser safely
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, uri))
-                } catch (_: Throwable) {
-                }
-                return true
-            }
-
-            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                super.onPageStarted(view, url, favicon)
-                if (view != null && url != null && !CookiePrivacyManager.isGoogleAuthUrl(url)) {
-                    injectScripts(view, isMusic)
-                }
-            }
-
-            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                super.doUpdateVisitedHistory(view, url, isReload)
-                if (view != null && url != null && !CookiePrivacyManager.isGoogleAuthUrl(url)) {
-                    injectScripts(view, isMusic)
-                }
-            }
-
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
-                CookiePrivacyManager.flushCookies()
-                if (view != null && url != null && !CookiePrivacyManager.isGoogleAuthUrl(url)) {
-                    injectScripts(view, isMusic)
+            mainHandler.post {
+                if (feedGeneration.get() == gen) {
+                    setLoading(false)
+                    updateFeedItems(items, getString(R.string.empty_feed))
                 }
             }
         }
+    }
 
-        wv.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                if (view !== activeWebView()) return
-                if (newProgress in 1..99) {
-                    progressBar.visibility = View.VISIBLE
-                    progressBar.progress = newProgress
-                } else {
-                    progressBar.visibility = View.GONE
-                }
+    private fun loadLibraryChip(idx: Int) {
+        when (idx) {
+            0 -> {
+                setLoading(false)
+                updateFeedItems(prefs.getFavorites(), getString(R.string.empty_favorites))
             }
-
-            override fun onCreateWindow(
-                view: WebView?,
-                isDialog: Boolean,
-                isUserGesture: Boolean,
-                resultMsg: Message?
-            ): Boolean {
-                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                val tempWebView = WebView(this@MainActivity).apply {
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(
-                            popupView: WebView?,
-                            request: WebResourceRequest?
-                        ): Boolean {
-                            val targetUrl = request?.url?.toString()
-                            if (!targetUrl.isNullOrBlank()) {
-                                view?.loadUrl(targetUrl)
-                            }
-                            popupView?.destroy()
-                            return true
+            1 -> {
+                setLoading(false)
+                updateFeedItems(prefs.getHistory(), getString(R.string.empty_history))
+            }
+            else -> {
+                if (!prefs.getAccountProfile().signedIn) {
+                    setLoading(false)
+                    updateFeedItems(emptyList(), getString(R.string.empty_subs_guest))
+                    return
+                }
+                val gen = feedGeneration.incrementAndGet()
+                setLoading(true)
+                ioExecutor.execute {
+                    val subs = InnerTubeClient.fetchSubscriptions(prefs)
+                    mainHandler.post {
+                        if (feedGeneration.get() == gen) {
+                            setLoading(false)
+                            updateFeedItems(subs, getString(R.string.empty_subs_none))
                         }
                     }
                 }
-                transport.webView = tempWebView
-                resultMsg.sendToTarget()
-                return true
-            }
-
-            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                if (view == null) {
-                    callback?.onCustomViewHidden()
-                    return
-                }
-                if (customView != null) {
-                    callback?.onCustomViewHidden()
-                    return
-                }
-                customView = view
-                customViewCallback = callback
-                savedOrientation = requestedOrientation
-
-                fullscreenContainer.removeAllViews()
-                fullscreenContainer.addView(
-                    view,
-                    FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                )
-                fullscreenContainer.visibility = View.VISIBLE
-                bottomBar.visibility = View.GONE
-
-                if (prefs.autoLandscapeFullscreen) {
-                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                }
-                setImmersiveSystemBars(true)
-            }
-
-            override fun onHideCustomView() {
-                exitFullscreen()
             }
         }
-
-        return wv
     }
 
-    private fun injectScripts(webView: WebView, isMusic: Boolean) {
-        val script = ScriptInjector.buildBootstrapScript(prefs, isMusic, palette.isDark)
-        webView.evaluateJavascript(script, null)
-    }
+    private fun performSearch(rawQuery: String) {
+        val query = rawQuery.trim()
+        if (query.isBlank()) return
+        suggestionsBox.visibility = View.GONE
+        hideKeyboard()
+        searchInput.clearFocus()
 
-    private fun pushLiveConfigToWebViews() {
-        youtubeWebView?.evaluateJavascript(
-            ScriptInjector.buildUpdateConfigCall(prefs, isMusic = false, isDarkTheme = palette.isDark),
-            null
-        )
-        musicWebView?.evaluateJavascript(
-            ScriptInjector.buildUpdateConfigCall(prefs, isMusic = true, isDarkTheme = palette.isDark),
-            null
-        )
-    }
-
-    private fun exitFullscreen() {
-        val view = customView ?: return
-        fullscreenContainer.removeView(view)
-        fullscreenContainer.visibility = View.GONE
-        customView = null
-        try {
-            customViewCallback?.onCustomViewHidden()
-        } catch (_: Throwable) {
-        }
-        customViewCallback = null
-        bottomBar.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
-        requestedOrientation = savedOrientation
-        setImmersiveSystemBars(false)
-    }
-
-    private fun setImmersiveSystemBars(immersive: Boolean) {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val ctrl = window.insetsController ?: return
-                if (immersive) {
-                    ctrl.hide(WindowInsets.Type.systemBars())
-                    ctrl.systemBarsBehavior =
-                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                } else {
-                    ctrl.show(WindowInsets.Type.systemBars())
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility = if (immersive) {
-                    View.SYSTEM_UI_FLAG_FULLSCREEN or
-                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                } else {
-                    View.SYSTEM_UI_FLAG_VISIBLE
-                }
-            }
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun showQuickControlsDialog() {
-        val speedLabels = arrayOf("0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "1.75x", "2.0x", "2.5x", "3.0x")
-        val speedValues = floatArrayOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f)
-        val signedIn = CookiePrivacyManager.isSignedInToGoogle()
-        val sleepRem = MediaPlaybackController.getSleepTimerRemainingMinutes()
-        val sleepDesc = when {
-            sleepRem == -1 -> getString(R.string.sleep_end_of_track)
-            sleepRem > 0 -> getString(R.string.sleep_minutes_left, sleepRem)
-            else -> getString(R.string.state_off)
-        }
-
-        val items = mutableListOf(
-            "${getString(R.string.quick_speed)}: ${formatSpeed(prefs.defaultPlaybackSpeed)}",
-            "${getString(R.string.quick_loop)}: ${getString(if (prefs.loopPlaybackEnabled) R.string.state_on else R.string.state_off)}",
-            "${getString(R.string.quick_sleep_timer)}: $sleepDesc",
-            getString(R.string.quick_pip),
-            if (signedIn) getString(R.string.account_switch_or_manage) else getString(R.string.account_sign_in_google),
-            getString(R.string.quick_share_url),
-            getString(R.string.quick_reload)
-        )
-
-        val shieldSummary = getString(
-            R.string.shield_summary_line,
-            prefs.adsBlockedCount,
-            prefs.trackersBlockedCount,
-            prefs.sponsorsSkippedCount
-        )
-
-        AlertDialog.Builder(this)
-            .setTitle("${getString(R.string.quick_controls_title)}\n$shieldSummary")
-            .setItems(items.toTypedArray()) { _, which ->
-                when (which) {
-                    0 -> {
-                        val currentIdx = speedValues.indexOfFirst {
-                            kotlin.math.abs(it - prefs.defaultPlaybackSpeed) < 0.05f
-                        }.coerceAtLeast(2)
-                        AlertDialog.Builder(this)
-                            .setTitle(R.string.quick_speed)
-                            .setSingleChoiceItems(speedLabels, currentIdx) { dlg, idx ->
-                                prefs.defaultPlaybackSpeed = speedValues[idx]
-                                pushLiveConfigToWebViews()
-                                updateQuickButtonsVisual()
-                                showPillToast("${getString(R.string.quick_speed)}: ${speedLabels[idx]}")
-                                dlg.dismiss()
-                            }
-                            .show()
-                    }
-                    1 -> {
-                        prefs.loopPlaybackEnabled = !prefs.loopPlaybackEnabled
-                        pushLiveConfigToWebViews()
-                        updateQuickButtonsVisual()
-                        showPillToast(
-                            "${getString(R.string.quick_loop)}: " +
-                                getString(if (prefs.loopPlaybackEnabled) R.string.state_on else R.string.state_off)
-                        )
-                    }
-                    2 -> showSleepTimerDialog()
-                    3 -> enterPipModeSafe()
-                    4 -> openGoogleSignIn()
-                    5 -> shareCurrentUrl()
-                    6 -> activeWebView()?.reload()
-                }
-            }
-            .setNegativeButton(R.string.action_close, null)
-            .show()
-    }
-
-    private fun showSleepTimerDialog() {
-        val options = arrayOf(
-            getString(R.string.state_off),
-            "15 min",
-            "30 min",
-            "45 min",
-            "60 min",
-            getString(R.string.sleep_end_of_track)
-        )
-        AlertDialog.Builder(this)
-            .setTitle(R.string.quick_sleep_timer)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> MediaPlaybackController.setSleepTimerMinutes(0)
-                    1 -> MediaPlaybackController.setSleepTimerMinutes(15)
-                    2 -> MediaPlaybackController.setSleepTimerMinutes(30)
-                    3 -> MediaPlaybackController.setSleepTimerMinutes(45)
-                    4 -> MediaPlaybackController.setSleepTimerMinutes(60)
-                    5 -> MediaPlaybackController.setSleepTimerEndOfTrack()
-                }
-                updateQuickButtonsVisual()
-                showPillToast("${getString(R.string.quick_sleep_timer)}: ${options[which]}")
-            }
-            .show()
-    }
-
-    private fun openGoogleSignIn() {
-        val continueUrl = if (currentMode == PrefsStore.MODE_MUSIC) {
-            "https%3A%2F%2Fmusic.youtube.com"
-        } else {
-            "https%3A%2F%2Fm.youtube.com"
-        }
-        val signInUrl = "https://accounts.google.com/ServiceLogin?service=youtube&continue=$continueUrl"
-        activeWebView()?.loadUrl(signInUrl)
-    }
-
-    private fun shareCurrentUrl() {
-        val url = activeWebView()?.url ?: return
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, url)
-        }
-        try {
-            startActivity(Intent.createChooser(shareIntent, getString(R.string.quick_share_url)))
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun enterPipModeSafe() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            Toast.makeText(this, R.string.pip_unsupported, Toast.LENGTH_SHORT).show()
+        // If user pasted a direct YouTube/YouTube Music URL into search bar, open straight in player!
+        extractVideoIdFromUrl(query)?.let { vid ->
+            val isMusic = query.contains("music.youtube.com", ignoreCase = true)
+            openInNativePlayer(MediaItem(videoId = vid, title = "", author = "", isMusic = isMusic), null)
             return
         }
-        try {
-            val isPlaying = MediaPlaybackController.currentState.isPlaying
-            val actions = listOf(
-                buildPipAction(R.drawable.ic_prev, getString(R.string.cd_prev), ACTION_PIP_PREV, 201),
-                buildPipAction(
-                    if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play,
-                    getString(if (isPlaying) R.string.cd_pause else R.string.cd_play),
-                    ACTION_PIP_TOGGLE,
-                    202
-                ),
-                buildPipAction(R.drawable.ic_next, getString(R.string.cd_next), ACTION_PIP_NEXT, 203)
-            )
-            val params = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(16, 9))
-                .setActions(actions)
-                .build()
-            enterPictureInPictureMode(params)
-        } catch (_: Throwable) {
-        }
-    }
 
-    private fun buildPipAction(iconRes: Int, title: String, action: String, reqCode: Int): RemoteAction {
-        val intent = Intent(action).setPackage(packageName)
-        val pi = PendingIntent.getBroadcast(
-            this,
-            reqCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        return RemoteAction(Icon.createWithResource(this, iconRes), title, title, pi)
-    }
-
-    private fun registerPipReceiver() {
-        if (pipReceiverRegistered) return
-        val filter = IntentFilter().apply {
-            addAction(ACTION_PIP_TOGGLE)
-            addAction(ACTION_PIP_NEXT)
-            addAction(ACTION_PIP_PREV)
+        val searchInMusic = currentMode == PrefsStore.MODE_MUSIC
+        if (currentMode == PrefsStore.MODE_LIBRARY) {
+            currentMode = PrefsStore.MODE_YOUTUBE
+            updateTabsVisual()
+            rebuildChips()
         }
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(pipActionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+
+        val gen = feedGeneration.incrementAndGet()
+        setLoading(true)
+        ioExecutor.execute {
+            val results = if (searchInMusic) {
+                InnerTubeClient.searchMusic(prefs, query)
             } else {
-                registerReceiver(pipActionReceiver, filter)
+                InnerTubeClient.searchYouTube(prefs, query)
             }
-            pipReceiverRegistered = true
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun requestNotificationPermissionIfNeeded() {
-        if (notifPermissionRequested || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            notifPermissionRequested = true
-            try {
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 901)
-            } catch (_: Throwable) {
+            mainHandler.post {
+                if (feedGeneration.get() == gen) {
+                    setLoading(false)
+                    updateFeedItems(results, getString(R.string.empty_search))
+                }
             }
         }
     }
 
-    private fun showPillToast(message: String) {
-        mainHandler.post {
-            mainHandler.removeCallbacks(hideToastRunnable)
-            toastPill.text = message
-            toastPill.alpha = 1f
-            toastPill.visibility = View.VISIBLE
-            mainHandler.postDelayed(hideToastRunnable, 2400L)
+    private fun renderSuggestions(suggestions: List<String>) {
+        suggestionsBox.removeAllViews()
+        if (suggestions.isEmpty()) {
+            suggestionsBox.visibility = View.GONE
+            return
         }
+        for (s in suggestions) {
+            suggestionsBox.addView(TextView(this).apply {
+                text = s
+                textSize = 14f
+                setTextColor(palette.textPrimary)
+                setPadding(dp(18), dp(10), dp(18), dp(10))
+                background = UiDrawables.clickableCard(
+                    bgColor = Color.TRANSPARENT,
+                    borderColor = Color.TRANSPARENT,
+                    rippleColor = palette.ripple,
+                    radiusPx = 0f,
+                    strokePx = 0
+                )
+                setOnClickListener {
+                    searchInput.setText(s)
+                    searchInput.setSelection(s.length)
+                    performSearch(s)
+                }
+            })
+        }
+        suggestionsBox.visibility = View.VISIBLE
     }
 
-    override fun onMediaCommand(command: String) {
-        val escaped = JSONObject.quote(command)
-        activeWebView()?.evaluateJavascript(
-            "if(window.__lyraControl){window.__lyraControl($escaped);}",
-            null
+    private fun setLoading(loading: Boolean) {
+        loadingSpinner.visibility = if (loading) View.VISIBLE else View.GONE
+        if (loading) emptyLabel.visibility = View.GONE
+    }
+
+    private fun updateFeedItems(items: List<MediaItem>, emptyMsg: String) {
+        feedItems.clear()
+        feedItems.addAll(items)
+        feedAdapter.notifyDataSetChanged()
+        listView.setSelection(0)
+        emptyLabel.text = emptyMsg
+        emptyLabel.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun openInNativePlayer(item: MediaItem, queue: List<MediaItem>?) {
+        requestNotifPermissionOnce()
+        NativeMediaPlayerEngine.playItem(this, item, newQueue = queue)
+        startActivity(Intent(this, PlayerActivity::class.java))
+    }
+
+    private fun updateAccountIndicator() {
+        val signedIn = prefs.getAccountProfile().signedIn
+        btnAccount.setColorFilter(
+            if (signedIn) palette.accentShield else palette.textSecondary,
+            PorterDuff.Mode.SRC_IN
         )
     }
 
-    override fun onSleepTimerTick(remainingMinutes: Int) {
-        mainHandler.post { updateQuickButtonsVisual() }
+    override fun onSnapshotChanged(snapshot: PlayerSnapshot) {
+        val item = snapshot.item
+        if (item == null) {
+            miniPlayerBar.visibility = View.GONE
+            return
+        }
+        miniPlayerBar.visibility = View.VISIBLE
+        miniTitle.text = item.title.ifBlank { item.videoId }
+        miniAuthor.text = item.author.ifBlank { snapshot.activeQuality }
+        ImageLoader.loadInto(miniThumb, item.thumbnailUrl)
+        miniPlayBtn.setImageResource(if (snapshot.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
     }
 
-    override fun onSleepTimerFinished() {
-        showPillToast(getString(R.string.sleep_timer_finished))
-    }
-
-    private fun resolveIntentTarget(intent: Intent?): Pair<String, String?>? {
-        if (intent == null) return null
+    private fun handleIncomingIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
         when (intent.action) {
-            ACTION_OPEN_YOUTUBE -> return PrefsStore.MODE_YOUTUBE to URL_YOUTUBE
-            ACTION_OPEN_MUSIC -> return PrefsStore.MODE_MUSIC to URL_MUSIC
+            ACTION_OPEN_YOUTUBE -> {
+                switchMode(PrefsStore.MODE_YOUTUBE, reloadFeed = true)
+                return true
+            }
+            ACTION_OPEN_MUSIC -> {
+                switchMode(PrefsStore.MODE_MUSIC, reloadFeed = true)
+                return true
+            }
             Intent.ACTION_VIEW -> {
-                val raw = intent.dataString ?: return null
-                return classifyAndNormalizeUrl(raw)
+                val url = intent.dataString ?: return false
+                val vid = extractVideoIdFromUrl(url) ?: return false
+                val isMusic = url.contains("music.youtube.com", ignoreCase = true)
+                switchMode(if (isMusic) PrefsStore.MODE_MUSIC else PrefsStore.MODE_YOUTUBE, reloadFeed = true)
+                openInNativePlayer(MediaItem(videoId = vid, title = "", author = "", isMusic = isMusic), null)
+                return true
             }
             Intent.ACTION_SEND -> {
-                val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return null
-                val match = Regex("""https?://\S+""").find(text)?.value ?: return null
-                return classifyAndNormalizeUrl(match)
+                val txt = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return false
+                val vid = extractVideoIdFromUrl(txt) ?: return false
+                val isMusic = txt.contains("music.youtube.com", ignoreCase = true)
+                switchMode(if (isMusic) PrefsStore.MODE_MUSIC else PrefsStore.MODE_YOUTUBE, reloadFeed = true)
+                openInNativePlayer(MediaItem(videoId = vid, title = "", author = "", isMusic = isMusic), null)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun extractVideoIdFromUrl(text: String): String? {
+        val url = Regex("""https?://\S+""").find(text)?.value ?: text.trim()
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        if (host == "youtu.be") {
+            return uri.pathSegments.firstOrNull()?.takeIf { it.length >= 8 }
+        }
+        if (host == "youtube.com" || host.endsWith(".youtube.com")) {
+            uri.getQueryParameter("v")?.takeIf { it.length >= 8 }?.let { return it }
+            val segs = uri.pathSegments
+            if (segs.size >= 2 && (segs[0] == "shorts" || segs[0] == "live" || segs[0] == "embed")) {
+                return segs[1].takeIf { it.length >= 8 }
             }
         }
         return null
     }
 
-    private fun classifyAndNormalizeUrl(rawUrl: String): Pair<String, String> {
-        val lower = rawUrl.lowercase()
-        return if (lower.contains("music.youtube.com")) {
-            PrefsStore.MODE_MUSIC to rawUrl.replaceFirst("http://", "https://")
-        } else {
-            PrefsStore.MODE_YOUTUBE to normalizeYouTubeUrl(rawUrl)
+    private fun requestNotifPermissionOnce() {
+        if (notifAsked || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notifAsked = true
+            try {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 902)
+            } catch (_: Throwable) {
+            }
         }
     }
 
-    private fun normalizeYouTubeUrl(rawUrl: String): String {
-        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return URL_YOUTUBE
-        val host = uri.host?.lowercase() ?: return URL_YOUTUBE
-        if (host == "youtu.be") {
-            val vid = uri.pathSegments.firstOrNull()?.takeIf { it.isNotBlank() } ?: return URL_YOUTUBE
-            val t = uri.getQueryParameter("t")
-            return if (t.isNullOrBlank()) {
-                "https://m.youtube.com/watch?v=$vid"
+    private fun hideKeyboard() {
+        try {
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00FFFFFF) or ((alpha and 0xFF) shl 24)
+
+    private inner class MediaFeedAdapter : BaseAdapter() {
+        override fun getCount(): Int = feedItems.size
+        override fun getItem(position: Int): MediaItem = feedItems[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val item = feedItems[position]
+            val holder: RowHolder
+            val row: LinearLayout
+
+            if (convertView == null) {
+                row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    background = UiDrawables.clickableCard(
+                        bgColor = Color.TRANSPARENT,
+                        borderColor = Color.TRANSPARENT,
+                        rippleColor = palette.ripple,
+                        radiusPx = dpF(10f),
+                        strokePx = 0
+                    )
+                }
+
+                val thumbFrame = FrameLayout(this@MainActivity).apply {
+                    setBackgroundColor(palette.surface)
+                }
+                val thumb = ImageView(this@MainActivity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+                val badge = TextView(this@MainActivity).apply {
+                    textSize = 10.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(5), dp(2), dp(5), dp(2))
+                    background = UiDrawables.card(Color.parseColor("#CC000000"), Color.TRANSPARENT, dpF(4f), 0)
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM or Gravity.END
+                    ).apply {
+                        setMargins(0, 0, dp(4), dp(4))
+                    }
+                }
+                thumbFrame.addView(thumb)
+                thumbFrame.addView(badge)
+                row.addView(thumbFrame)
+
+                val infoCol = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = dp(12)
+                    }
+                }
+                val titleView = TextView(this@MainActivity).apply {
+                    textSize = 14.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(palette.textPrimary)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                val authorView = TextView(this@MainActivity).apply {
+                    textSize = 12.5f
+                    setTextColor(palette.textSecondary)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(3), 0, 0)
+                }
+                val subView = TextView(this@MainActivity).apply {
+                    textSize = 11.5f
+                    setTextColor(palette.textSecondary)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(1), 0, 0)
+                }
+                infoCol.addView(titleView)
+                infoCol.addView(authorView)
+                infoCol.addView(subView)
+                row.addView(infoCol)
+
+                holder = RowHolder(thumbFrame, thumb, badge, titleView, authorView, subView)
+                row.tag = holder
             } else {
-                "https://m.youtube.com/watch?v=$vid&t=$t"
+                row = convertView as LinearLayout
+                holder = row.tag as RowHolder
             }
-        }
-        val secure = rawUrl.replaceFirst("http://", "https://")
-        return secure.replace("://www.youtube.com", "://m.youtube.com")
-            .replace("://youtube.com", "://m.youtube.com")
-    }
 
-    private fun formatSpeed(speed: Float): String {
-        return if (speed == speed.toInt().toFloat()) "${speed.toInt()}.0x" else "${speed}x"
-    }
-
-    private fun withAlpha(color: Int, alpha: Int): Int {
-        return (color and 0x00FFFFFF) or ((alpha and 0xFF) shl 24)
-    }
-
-    inner class LyraJsBridge(private val isMusic: Boolean) {
-
-        @JavascriptInterface
-        fun onAdsPruned(count: Int) {
-            if (count > 0) {
-                prefs.incrementAdsBlocked(count.toLong())
+            // Music mode uses crisp square cover art; Video mode uses 16:9 thumbnail
+            val targetW = if (item.isMusic) dp(64) else dp(132)
+            val targetH = if (item.isMusic) dp(64) else dp(74)
+            val lp = holder.thumbFrame.layoutParams
+            if (lp == null || lp.width != targetW || lp.height != targetH) {
+                holder.thumbFrame.layoutParams = LinearLayout.LayoutParams(targetW, targetH)
             }
-        }
 
-        @JavascriptInterface
-        fun onVideoChanged(videoId: String) {
-            if (videoId.length < 8) return
-            if (prefs.sponsorBlockEnabled) {
-                val cats = prefs.activeSponsorCategories()
-                if (cats.isNotEmpty()) {
-                    bgExecutor.execute {
-                        val json = SponsorBlockClient.fetchSegmentsJson(videoId, cats)
-                        val qVid = JSONObject.quote(videoId)
-                        val qJson = JSONObject.quote(json)
-                        mainHandler.post {
-                            val target = if (isMusic) musicWebView else youtubeWebView
-                            target?.evaluateJavascript(
-                                "if(window.__lyraApplySponsorSegments){window.__lyraApplySponsorSegments($qVid,$qJson);}",
-                                null
-                            )
-                        }
-                    }
-                }
-            }
-            if (!isMusic && prefs.returnDislikeEnabled) {
-                bgExecutor.execute {
-                    val label = DislikeClient.fetchDislikeLabel(videoId) ?: return@execute
-                    val qVid = JSONObject.quote(videoId)
-                    val qLabel = JSONObject.quote(label)
-                    mainHandler.post {
-                        youtubeWebView?.evaluateJavascript(
-                            "if(window.__lyraApplyDislike){window.__lyraApplyDislike($qVid,$qLabel);}",
-                            null
-                        )
-                    }
-                }
-            }
-        }
+            holder.title.text = item.title
+            holder.author.text = item.author
+            holder.author.visibility = if (item.author.isBlank()) View.GONE else View.VISIBLE
+            holder.subtitle.text = item.subtitle
+            holder.subtitle.visibility = if (item.subtitle.isBlank()) View.GONE else View.VISIBLE
+            holder.badge.text = item.durationText
+            holder.badge.visibility = if (item.durationText.isBlank()) View.GONE else View.VISIBLE
 
-        @JavascriptInterface
-        fun onSponsorSkipped(category: String, savedSeconds: Int) {
-            prefs.recordSponsorSkipped(savedSeconds)
-            val catLabel = when (category) {
-                "selfpromo" -> getString(R.string.sb_cat_selfpromo)
-                "interaction" -> getString(R.string.sb_cat_interaction)
-                "intro" -> getString(R.string.sb_cat_intro)
-                "outro" -> getString(R.string.sb_cat_outro)
-                "music_offtopic" -> getString(R.string.sb_cat_music_offtopic)
-                else -> getString(R.string.sb_cat_sponsor)
-            }
-            showPillToast(getString(R.string.toast_sponsor_skipped, catLabel, savedSeconds))
-        }
-
-        @JavascriptInterface
-        fun onMediaState(
-            videoId: String,
-            title: String,
-            artist: String,
-            artworkUrl: String,
-            isPlaying: Boolean,
-            positionMs: Long,
-            durationMs: Long,
-            musicMode: Boolean
-        ) {
-            if (isPlaying && prefs.backgroundPlayEnabled) {
-                mainHandler.post { requestNotificationPermissionIfNeeded() }
-            }
-            val state = MediaState(
-                videoId = videoId,
-                title = title,
-                artist = artist,
-                artworkUrl = artworkUrl,
-                isPlaying = isPlaying,
-                positionMs = positionMs,
-                durationMs = durationMs,
-                isMusic = musicMode
-            )
-            MediaPlaybackController.updateState(this@MainActivity, state, prefs.backgroundPlayEnabled)
+            ImageLoader.loadInto(holder.thumb, item.thumbnailUrl)
+            return row
         }
     }
+
+    private class RowHolder(
+        val thumbFrame: FrameLayout,
+        val thumb: ImageView,
+        val badge: TextView,
+        val title: TextView,
+        val author: TextView,
+        val subtitle: TextView
+    )
 
     companion object {
-        const val URL_YOUTUBE = "https://m.youtube.com"
-        const val URL_MUSIC = "https://music.youtube.com"
         const val ACTION_OPEN_YOUTUBE = "com.mesflit.lyra.ACTION_OPEN_YOUTUBE"
         const val ACTION_OPEN_MUSIC = "com.mesflit.lyra.ACTION_OPEN_MUSIC"
-        private const val ACTION_PIP_TOGGLE = "com.mesflit.lyra.PIP_TOGGLE"
-        private const val ACTION_PIP_NEXT = "com.mesflit.lyra.PIP_NEXT"
-        private const val ACTION_PIP_PREV = "com.mesflit.lyra.PIP_PREV"
-
-        @Volatile
-        var pendingSignInRedirect: Boolean = false
-
-        @Volatile
-        var pendingReloadAfterCookieAction: Boolean = false
     }
 }

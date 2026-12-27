@@ -1,31 +1,26 @@
-package com.mesflit.lyra.engine
+package com.mesflit.lyra.data
 
+import com.mesflit.lyra.model.SponsorSegment
 import org.json.JSONArray
-import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 
 /**
- * Privacy-preserving SponsorBlock client using SHA-256 4-character hash prefixes
- * (SponsorBlock never receives the raw video ID). Built purely on HttpsURLConnection + org.json.
+ * Privacy-preserving SponsorBlock client using SHA-256 4-character hash prefixes.
+ * Built purely on HttpClient + org.json with bounded LRU caching.
  */
 object SponsorBlockClient {
 
     private const val MAX_CACHE_ENTRIES = 64
-    private const val TIMEOUT_MS = 6000
 
-    private val cache = object : LinkedHashMap<String, String>(MAX_CACHE_ENTRIES, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
+    private val cache = object : LinkedHashMap<String, List<SponsorSegment>>(MAX_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SponsorSegment>>?): Boolean {
             return size > MAX_CACHE_ENTRIES
         }
     }
 
-    fun fetchSegmentsJson(videoId: String, categories: List<String>): String {
-        if (videoId.length < 8 || categories.isEmpty()) return "[]"
+    fun fetchSegments(videoId: String, categories: List<String>): List<SponsorSegment> {
+        if (videoId.length < 8 || categories.isEmpty()) return emptyList()
         val sortedCats = categories.sorted()
         val cacheKey = "$videoId:${sortedCats.joinToString(",")}"
         synchronized(cache) {
@@ -37,25 +32,14 @@ object SponsorBlockClient {
             val catsJson = JSONArray(sortedCats).toString()
             val encodedCats = URLEncoder.encode(catsJson, "UTF-8")
             val endpoint = "https://sponsor.ajay.app/api/skipSegments/$prefix?categories=$encodedCats"
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = TIMEOUT_MS
-                readTimeout = TIMEOUT_MS
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "Lyra-Android/1.0 (+https://github.com/mesflit/lyra)")
-            }
-            try {
-                if (conn.responseCode != 200) {
-                    "[]"
-                } else {
-                    val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
-                    parseMatchingSegments(body, videoId)
-                }
-            } finally {
-                conn.disconnect()
-            }
+            val resp = HttpClient.get(
+                url = endpoint,
+                headers = mapOf("User-Agent" to "Lyra-Android/2.0 (+https://github.com/mesflit/lyra)"),
+                timeoutMs = 6000
+            )
+            if (resp.code == 200) parseMatchingSegments(resp.body, videoId) else emptyList()
         } catch (_: Throwable) {
-            "[]"
+            emptyList()
         }
 
         synchronized(cache) {
@@ -64,8 +48,8 @@ object SponsorBlockClient {
         return result
     }
 
-    private fun parseMatchingSegments(body: String, videoId: String): String {
-        val out = JSONArray()
+    private fun parseMatchingSegments(body: String, videoId: String): List<SponsorSegment> {
+        val out = ArrayList<SponsorSegment>()
         val videos = JSONArray(body)
         for (i in 0 until videos.length()) {
             val entry = videos.optJSONObject(i) ?: continue
@@ -79,16 +63,12 @@ object SponsorBlockClient {
                 val end = segArr.optDouble(1, -1.0)
                 val cat = seg.optString("category", "sponsor")
                 if (start >= 0.0 && end > start + 0.4) {
-                    out.put(JSONObject().apply {
-                        put("start", start)
-                        put("end", end)
-                        put("cat", cat)
-                    })
+                    out.add(SponsorSegment(start, end, cat))
                 }
             }
             break
         }
-        return out.toString()
+        return out
     }
 
     private fun sha256Hex(input: String): String {

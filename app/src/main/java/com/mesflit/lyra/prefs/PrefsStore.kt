@@ -2,13 +2,17 @@ package com.mesflit.lyra.prefs
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.mesflit.lyra.model.AccountProfile
+import com.mesflit.lyra.model.MediaItem
+import org.json.JSONArray
+import org.json.JSONObject
 
 class PrefsStore(context: Context) {
 
     private val sp: SharedPreferences =
-        context.applicationContext.getSharedPreferences("lyra_prefs", Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences("lyra_native_prefs", Context.MODE_PRIVATE)
 
-    // Mode: "youtube" or "music"
+    // Mode: "youtube", "music", "library"
     var lastMode: String
         get() = sp.getString(KEY_LAST_MODE, MODE_YOUTUBE) ?: MODE_YOUTUBE
         set(value) = sp.edit().putString(KEY_LAST_MODE, value).apply()
@@ -22,18 +26,14 @@ class PrefsStore(context: Context) {
         get() = sp.getString(KEY_LANGUAGE, "system") ?: "system"
         set(value) = sp.edit().putString(KEY_LANGUAGE, value).apply()
 
-    // Ad & Cookie Blocking
+    // Ad, Cookie & Tracker Protection (zero WebView / zero tracking by architecture)
     var adBlockEnabled: Boolean
         get() = sp.getBoolean(KEY_AD_BLOCK, true)
         set(value) = sp.edit().putBoolean(KEY_AD_BLOCK, value).apply()
 
-    var cookieConsentBlockEnabled: Boolean
-        get() = sp.getBoolean(KEY_COOKIE_CONSENT_BLOCK, true)
-        set(value) = sp.edit().putBoolean(KEY_COOKIE_CONSENT_BLOCK, value).apply()
-
-    var trackerBlockEnabled: Boolean
-        get() = sp.getBoolean(KEY_TRACKER_BLOCK, true)
-        set(value) = sp.edit().putBoolean(KEY_TRACKER_BLOCK, value).apply()
+    var strictCookieBlockEnabled: Boolean
+        get() = sp.getBoolean(KEY_COOKIE_BLOCK, true)
+        set(value) = sp.edit().putBoolean(KEY_COOKIE_BLOCK, value).apply()
 
     // Premium Playback Features
     var backgroundPlayEnabled: Boolean
@@ -56,13 +56,25 @@ class PrefsStore(context: Context) {
         get() = sp.getFloat(KEY_PLAYBACK_SPEED, 1.0f).coerceIn(0.5f, 3.0f)
         set(value) = sp.edit().putFloat(KEY_PLAYBACK_SPEED, value.coerceIn(0.5f, 3.0f)).apply()
 
+    var preferredQuality: String
+        get() = sp.getString(KEY_QUALITY, "auto") ?: "auto"
+        set(value) = sp.edit().putString(KEY_QUALITY, value).apply()
+
     var autoLandscapeFullscreen: Boolean
         get() = sp.getBoolean(KEY_AUTO_LANDSCAPE, true)
         set(value) = sp.edit().putBoolean(KEY_AUTO_LANDSCAPE, value).apply()
 
-    var musicDesktopLayout: Boolean
-        get() = sp.getBoolean(KEY_MUSIC_DESKTOP, true)
-        set(value) = sp.edit().putBoolean(KEY_MUSIC_DESKTOP, value).apply()
+    var hideShortsEnabled: Boolean
+        get() = sp.getBoolean(KEY_HIDE_SHORTS, false)
+        set(value) = sp.edit().putBoolean(KEY_HIDE_SHORTS, value).apply()
+
+    var returnDislikeEnabled: Boolean
+        get() = sp.getBoolean(KEY_RYD_ENABLED, true)
+        set(value) = sp.edit().putBoolean(KEY_RYD_ENABLED, value).apply()
+
+    var fallbackInstanceUrl: String
+        get() = sp.getString(KEY_FALLBACK_URL, "") ?: ""
+        set(value) = sp.edit().putString(KEY_FALLBACK_URL, value.trim()).apply()
 
     // SponsorBlock
     var sponsorBlockEnabled: Boolean
@@ -104,31 +116,119 @@ class PrefsStore(context: Context) {
         return list
     }
 
-    // Return YouTube Dislike
-    var returnDislikeEnabled: Boolean
-        get() = sp.getBoolean(KEY_RYD_ENABLED, true)
-        set(value) = sp.edit().putBoolean(KEY_RYD_ENABLED, value).apply()
+    // Google Account (100% WebView-Free Auth)
+    var authMethod: String
+        get() = sp.getString(KEY_AUTH_METHOD, "") ?: ""
+        set(value) = sp.edit().putString(KEY_AUTH_METHOD, value).apply()
 
-    // Distraction-Free & Cosmetic Controls
-    var hideShortsEnabled: Boolean
-        get() = sp.getBoolean(KEY_HIDE_SHORTS, false)
-        set(value) = sp.edit().putBoolean(KEY_HIDE_SHORTS, value).apply()
+    var authCookieHeader: String
+        get() = sp.getString(KEY_AUTH_COOKIE, "") ?: ""
+        set(value) = sp.edit().putString(KEY_AUTH_COOKIE, value).apply()
 
-    var redirectShortsToWatch: Boolean
-        get() = sp.getBoolean(KEY_REDIRECT_SHORTS, true)
-        set(value) = sp.edit().putBoolean(KEY_REDIRECT_SHORTS, value).apply()
+    var authSapisid: String
+        get() = sp.getString(KEY_AUTH_SAPISID, "") ?: ""
+        set(value) = sp.edit().putString(KEY_AUTH_SAPISID, value).apply()
 
-    var hideCommentsEnabled: Boolean
-        get() = sp.getBoolean(KEY_HIDE_COMMENTS, false)
-        set(value) = sp.edit().putBoolean(KEY_HIDE_COMMENTS, value).apply()
+    var oauthAccessToken: String
+        get() = sp.getString(KEY_OAUTH_ACCESS, "") ?: ""
+        set(value) = sp.edit().putString(KEY_OAUTH_ACCESS, value).apply()
 
-    var hideEndCardsEnabled: Boolean
-        get() = sp.getBoolean(KEY_HIDE_ENDCARDS, false)
-        set(value) = sp.edit().putBoolean(KEY_HIDE_ENDCARDS, value).apply()
+    var oauthRefreshToken: String
+        get() = sp.getString(KEY_OAUTH_REFRESH, "") ?: ""
+        set(value) = sp.edit().putString(KEY_OAUTH_REFRESH, value).apply()
 
-    var amoledWebCssEnabled: Boolean
-        get() = sp.getBoolean(KEY_AMOLED_CSS, true)
-        set(value) = sp.edit().putBoolean(KEY_AMOLED_CSS, value).apply()
+    var oauthExpiresAtMs: Long
+        get() = sp.getLong(KEY_OAUTH_EXPIRES, 0L)
+        set(value) = sp.edit().putLong(KEY_OAUTH_EXPIRES, value).apply()
+
+    var oauthClientId: String
+        get() = sp.getString(KEY_OAUTH_CLIENT_ID, "") ?: ""
+        set(value) = sp.edit().putString(KEY_OAUTH_CLIENT_ID, value.trim()).apply()
+
+    var oauthClientSecret: String
+        get() = sp.getString(KEY_OAUTH_CLIENT_SECRET, "") ?: ""
+        set(value) = sp.edit().putString(KEY_OAUTH_CLIENT_SECRET, value.trim()).apply()
+
+    var accountDisplayName: String
+        get() = sp.getString(KEY_ACCOUNT_NAME, "") ?: ""
+        set(value) = sp.edit().putString(KEY_ACCOUNT_NAME, value).apply()
+
+    var accountHandle: String
+        get() = sp.getString(KEY_ACCOUNT_HANDLE, "") ?: ""
+        set(value) = sp.edit().putString(KEY_ACCOUNT_HANDLE, value).apply()
+
+    var accountAvatarUrl: String
+        get() = sp.getString(KEY_ACCOUNT_AVATAR, "") ?: ""
+        set(value) = sp.edit().putString(KEY_ACCOUNT_AVATAR, value).apply()
+
+    var strippedTrackerCookiesCount: Int
+        get() = sp.getInt(KEY_STRIPPED_COOKIES, 0)
+        set(value) = sp.edit().putInt(KEY_STRIPPED_COOKIES, value).apply()
+
+    fun getAccountProfile(): AccountProfile {
+        val signedIn = (authMethod == AUTH_COOKIE && authSapisid.isNotBlank() && authCookieHeader.isNotBlank()) ||
+            (authMethod == AUTH_OAUTH && (oauthAccessToken.isNotBlank() || oauthRefreshToken.isNotBlank()))
+        return AccountProfile(
+            signedIn = signedIn,
+            authMethod = authMethod,
+            displayName = accountDisplayName,
+            handle = accountHandle,
+            avatarUrl = accountAvatarUrl,
+            strippedTrackersCount = strippedTrackerCookiesCount
+        )
+    }
+
+    fun clearAccount() {
+        sp.edit()
+            .remove(KEY_AUTH_METHOD)
+            .remove(KEY_AUTH_COOKIE)
+            .remove(KEY_AUTH_SAPISID)
+            .remove(KEY_OAUTH_ACCESS)
+            .remove(KEY_OAUTH_REFRESH)
+            .remove(KEY_OAUTH_EXPIRES)
+            .remove(KEY_ACCOUNT_NAME)
+            .remove(KEY_ACCOUNT_HANDLE)
+            .remove(KEY_ACCOUNT_AVATAR)
+            .remove(KEY_STRIPPED_COOKIES)
+            .apply()
+    }
+
+    // Local Favorites & Playback History (Works offline & in guest mode!)
+    fun getFavorites(): List<MediaItem> = parseMediaList(sp.getString(KEY_FAVORITES, "[]") ?: "[]")
+
+    fun isFavorite(videoId: String): Boolean = getFavorites().any { it.videoId == videoId }
+
+    @Synchronized
+    fun toggleFavorite(item: MediaItem): Boolean {
+        val list = getFavorites().toMutableList()
+        val idx = list.indexOfFirst { it.videoId == item.videoId }
+        val added: Boolean
+        if (idx >= 0) {
+            list.removeAt(idx)
+            added = false
+        } else {
+            list.add(0, item)
+            if (list.size > 200) list.subList(200, list.size).clear()
+            added = true
+        }
+        sp.edit().putString(KEY_FAVORITES, serializeMediaList(list)).apply()
+        return added
+    }
+
+    fun getHistory(): List<MediaItem> = parseMediaList(sp.getString(KEY_HISTORY, "[]") ?: "[]")
+
+    @Synchronized
+    fun recordHistory(item: MediaItem) {
+        val list = getHistory().toMutableList()
+        list.removeAll { it.videoId == item.videoId }
+        list.add(0, item)
+        if (list.size > 100) list.subList(100, list.size).clear()
+        sp.edit().putString(KEY_HISTORY, serializeMediaList(list)).apply()
+    }
+
+    fun clearHistory() {
+        sp.edit().putString(KEY_HISTORY, "[]").apply()
+    }
 
     // Live Shield Statistics
     var adsBlockedCount: Long
@@ -149,22 +249,18 @@ class PrefsStore(context: Context) {
 
     @Synchronized
     fun incrementAdsBlocked(delta: Long = 1L) {
-        if (delta <= 0L) return
-        adsBlockedCount = adsBlockedCount + delta
+        if (delta > 0L) adsBlockedCount = adsBlockedCount + delta
     }
 
     @Synchronized
     fun incrementTrackersBlocked(delta: Long = 1L) {
-        if (delta <= 0L) return
-        trackersBlockedCount = trackersBlockedCount + delta
+        if (delta > 0L) trackersBlockedCount = trackersBlockedCount + delta
     }
 
     @Synchronized
     fun recordSponsorSkipped(savedSeconds: Int) {
         sponsorsSkippedCount = sponsorsSkippedCount + 1L
-        if (savedSeconds > 0) {
-            secondsSavedTotal = secondsSavedTotal + savedSeconds.toLong()
-        }
+        if (savedSeconds > 0) secondsSavedTotal = secondsSavedTotal + savedSeconds.toLong()
     }
 
     @Synchronized
@@ -177,30 +273,78 @@ class PrefsStore(context: Context) {
             .apply()
     }
 
+    private fun serializeMediaList(items: List<MediaItem>): String {
+        val arr = JSONArray()
+        for (it in items) {
+            arr.put(JSONObject().apply {
+                put("id", it.videoId)
+                put("t", it.title)
+                put("a", it.author)
+                put("s", it.subtitle)
+                put("d", it.durationText)
+                put("th", it.thumbnailUrl)
+                put("m", it.isMusic)
+            })
+        }
+        return arr.toString()
+    }
+
+    private fun parseMediaList(json: String): List<MediaItem> {
+        return try {
+            val arr = JSONArray(json)
+            val out = ArrayList<MediaItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                if (id.isBlank()) continue
+                out.add(
+                    MediaItem(
+                        videoId = id,
+                        title = o.optString("t"),
+                        author = o.optString("a"),
+                        subtitle = o.optString("s"),
+                        durationText = o.optString("d"),
+                        thumbnailUrl = o.optString("th", "https://i.ytimg.com/vi/$id/hqdefault.jpg"),
+                        isMusic = o.optBoolean("m", false)
+                    )
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     companion object {
         const val MODE_YOUTUBE = "youtube"
         const val MODE_MUSIC = "music"
+        const val MODE_LIBRARY = "library"
 
         const val THEME_AMOLED = "amoled"
         const val THEME_DARK = "dark"
         const val THEME_LIGHT = "light"
         const val THEME_SYSTEM = "system"
 
+        const val AUTH_COOKIE = "cookie"
+        const val AUTH_OAUTH = "oauth"
+
         private const val KEY_LAST_MODE = "last_mode"
         private const val KEY_THEME = "theme_mode"
         private const val KEY_LANGUAGE = "language_code"
 
         private const val KEY_AD_BLOCK = "ad_block_enabled"
-        private const val KEY_COOKIE_CONSENT_BLOCK = "cookie_consent_block"
-        private const val KEY_TRACKER_BLOCK = "tracker_block_enabled"
+        private const val KEY_COOKIE_BLOCK = "strict_cookie_block"
 
         private const val KEY_BACKGROUND_PLAY = "background_play"
         private const val KEY_PIP_AUTO = "pip_auto_enter"
         private const val KEY_AUDIO_ONLY = "audio_only"
         private const val KEY_LOOP_PLAYBACK = "loop_playback"
         private const val KEY_PLAYBACK_SPEED = "default_speed"
+        private const val KEY_QUALITY = "preferred_quality"
         private const val KEY_AUTO_LANDSCAPE = "auto_landscape_fs"
-        private const val KEY_MUSIC_DESKTOP = "music_desktop_layout"
+        private const val KEY_HIDE_SHORTS = "hide_shorts"
+        private const val KEY_RYD_ENABLED = "ryd_enabled"
+        private const val KEY_FALLBACK_URL = "fallback_instance_url"
 
         private const val KEY_SB_ENABLED = "sb_enabled"
         private const val KEY_SB_SPONSOR = "sb_sponsor"
@@ -210,13 +354,21 @@ class PrefsStore(context: Context) {
         private const val KEY_SB_OUTRO = "sb_outro"
         private const val KEY_SB_MUSIC_OFFTOPIC = "sb_music_offtopic"
 
-        private const val KEY_RYD_ENABLED = "ryd_enabled"
+        private const val KEY_AUTH_METHOD = "auth_method"
+        private const val KEY_AUTH_COOKIE = "auth_cookie_header"
+        private const val KEY_AUTH_SAPISID = "auth_sapisid"
+        private const val KEY_OAUTH_ACCESS = "oauth_access"
+        private const val KEY_OAUTH_REFRESH = "oauth_refresh"
+        private const val KEY_OAUTH_EXPIRES = "oauth_expires"
+        private const val KEY_OAUTH_CLIENT_ID = "oauth_client_id"
+        private const val KEY_OAUTH_CLIENT_SECRET = "oauth_client_secret"
+        private const val KEY_ACCOUNT_NAME = "account_name"
+        private const val KEY_ACCOUNT_HANDLE = "account_handle"
+        private const val KEY_ACCOUNT_AVATAR = "account_avatar"
+        private const val KEY_STRIPPED_COOKIES = "stripped_cookies"
 
-        private const val KEY_HIDE_SHORTS = "hide_shorts"
-        private const val KEY_REDIRECT_SHORTS = "redirect_shorts"
-        private const val KEY_HIDE_COMMENTS = "hide_comments"
-        private const val KEY_HIDE_ENDCARDS = "hide_endcards"
-        private const val KEY_AMOLED_CSS = "amoled_web_css"
+        private const val KEY_FAVORITES = "local_favorites"
+        private const val KEY_HISTORY = "local_history"
 
         private const val KEY_STAT_ADS = "stat_ads_blocked"
         private const val KEY_STAT_TRACKERS = "stat_trackers_blocked"

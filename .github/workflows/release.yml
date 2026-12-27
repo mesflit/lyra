@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.0)"
+        description: "Release tag (e.g. v2.0.0)"
         required: true
-        default: "v1.0.0"
+        default: "v2.0.0"
 
 permissions:
   contents: write
@@ -92,19 +92,19 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: "Lyra ${{ steps.meta.outputs.tag }}"
           body: |
-            ## Lyra ${{ steps.meta.outputs.tag }}
+            ## Lyra ${{ steps.meta.outputs.tag }} — 100% Native Zero-WebView
 
             - **Package ID:** `com.mesflit.lyra`
             - **Signed APK Size:** **${{ steps.assets.outputs.apk_size_kb }} KB** (${{ steps.assets.outputs.apk_size_bytes }} bytes)
+            - **Engine:** 100% Native Kotlin + Android `MediaPlayer` + `SurfaceView` + Direct InnerTube API (**Zero WebView**, **Zero Third-Party Dependencies**)
             - **Minimum Android:** Android 7.0 (API 24)
             - **License:** GNU GPL v3.0
 
             ### Highlights
-            - Unified **YouTube** (`m.youtube.com`) + **YouTube Music** (`music.youtube.com`) dual-engine client
-            - 3-layer **Ad Blocker**, **Cookie Consent Blocker**, and **Third-Party Tracker Shield**
-            - **Google Account Sign-In** with persistent session shared across YouTube & YouTube Music
-            - **Background & Screen-Off Playback** with lock-screen MediaSession controls
-            - **Picture-in-Picture (PiP)**, **SponsorBlock**, **Return YouTube Dislike**, **Audio-Only Mode**, **Sleep Timer**, **Playback Speed (0.5x–3.0x)**, and **AMOLED Pure Black** mode
+            - **Zero WebView**: Pure native Android UI for **YouTube**, **YouTube Music**, **Library** (Favorites, History, Subscriptions), live search suggestions, and persistent Mini-Player
+            - **Ad-Free & Cookie-Free by Architecture**: Never requests or renders ad streams, zero browser cookie jar, automatic tracker-cookie stripping
+            - **WebView-Free Google Sign-In**: Supports sanitized `SAPISIDHASH` session import and OAuth 2.0 Device Flow (`google.com/device`)
+            - **Native Premium Player**: Background & screen-off playback with `MediaSession` lock-screen controls, Picture-in-Picture (PiP), Audio-Only mode, Quality selector, Playback Speed (`0.5x–3.0x`), Loop, Sleep Timer, double-tap seek, SponsorBlock (SHA-256 prefix), and Return YouTube Dislike
 
             ### Verification
             Verify download integrity with `SHA256SUMS.txt` attached to this release:

@@ -1,4 +1,4 @@
-# Aggressive R8 optimization for ultra-small APK
+# Aggressive R8 optimization for ultra-small zero-WebView APK
 -optimizationpasses 5
 -allowaccessmodification
 -repackageclasses 'l'
@@ -11,19 +11,11 @@
     public static int w(...);
 }
 
-# Preserve WebView JavascriptInterface bridge class & methods
--keepattributes JavascriptInterface
--keepattributes *Annotation*
--keep public class com.mesflit.lyra.ui.MainActivity$LyraJsBridge {
-    @android.webkit.JavascriptInterface <methods>;
-}
--keepclassmembers class * {
-    @android.webkit.JavascriptInterface <methods>;
-}
-
 # Keep Android entry points declared in AndroidManifest.xml
 -keep public class com.mesflit.lyra.LyraApp
 -keep public class com.mesflit.lyra.ui.MainActivity
+-keep public class com.mesflit.lyra.ui.PlayerActivity
+-keep public class com.mesflit.lyra.ui.AccountActivity
 -keep public class com.mesflit.lyra.ui.SettingsActivity
 -keep public class com.mesflit.lyra.ui.AboutActivity
--keep public class com.mesflit.lyra.media.MediaPlaybackService
+-keep public class com.mesflit.lyra.player.MediaPlaybackService
