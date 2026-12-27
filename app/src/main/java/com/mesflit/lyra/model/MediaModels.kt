@@ -7,10 +7,23 @@ data class MediaItem(
     val subtitle: String = "",
     val durationText: String = "",
     val thumbnailUrl: String = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+    val channelAvatarUrl: String = "",
     val isMusic: Boolean = false,
     val isShort: Boolean = false,
     val playlistId: String = "",
     val browseId: String = ""
+)
+
+data class CaptionTrack(
+    val label: String,
+    val languageCode: String,
+    val baseUrl: String
+)
+
+data class CaptionCue(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String
 )
 
 data class FeedChip(
@@ -166,6 +179,7 @@ data class PlayerSnapshot(
     val activeQuality: String = "Auto",
     val playbackSpeed: Float = 1.0f,
     val isLooping: Boolean = false,
+    val isShuffled: Boolean = false,
     val errorMessage: String? = null,
     val queueSize: Int = 0,
     val queueIndex: Int = -1

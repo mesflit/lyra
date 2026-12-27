@@ -11,8 +11,8 @@ android {
         applicationId = "com.mesflit.lyra"
         minSdk = 24
         targetSdk = 35
-        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull()) ?: 7
-        versionName = System.getenv("VERSION_NAME") ?: "2.4.0"
+        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull()) ?: 8
+        versionName = System.getenv("VERSION_NAME") ?: "2.5.0"
 
         vectorDrawables.useSupportLibrary = false
     }

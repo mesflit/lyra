@@ -15,6 +15,7 @@ import android.graphics.PorterDuff
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.text.TextUtils
@@ -37,13 +38,14 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
-import android.media.AudioManager
 import android.widget.TextView
 import android.widget.Toast
 import com.mesflit.lyra.R
 import com.mesflit.lyra.data.DislikeClient
 import com.mesflit.lyra.data.ImageLoader
 import com.mesflit.lyra.data.InnerTubeClient
+import com.mesflit.lyra.model.CaptionCue
+import com.mesflit.lyra.model.CaptionTrack
 import com.mesflit.lyra.model.CommentItem
 import com.mesflit.lyra.model.MediaItem
 import com.mesflit.lyra.model.PlayerSnapshot
@@ -53,85 +55,102 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * Dual-personality Native Player:
- * - YouTube Video mode: 16:9 SurfaceView with auto-hide overlay, YouTube Crimson (#FF0033) SeekBar,
- *   real HLS resolution picker (1080p/720p/480p/360p/240p/144p), double-tap seek, swipe Brightness/Volume,
- *   PiP, fullscreen, clean channel row + Subscribe, RYD likes/dislikes, Description & Comments, EQ, Up Next.
- * - YouTube Music / Song mode: Clean unobstructed rounded square Album Art (zero overlapping buttons!),
- *   Title/Artist/Heart row underneath, crisp White SeekBar with split timestamps, dedicated
- *   bottom Transport Bar (Loop, Prev, 64dp White Play Circle, Next, Sleep), expandable Lyrics, EQ, Radio queue.
+ * Dual-personality Native Player faithfully styled after modern YouTube & YouTube Music:
+ * - YouTube Video Mode: Edge-to-edge video stage (smart vertical 9:16 portrait sizing & NEVER forces
+ *   landscape for vertical videos!), live Closed Captions (CC), Ambient Mode top glow, real circular
+ *   channel logo, Subscribe pill, RYD Like/Dislike counts, Swipe Brightness/Volume, Description & Comments,
+ *   and full-width 16:9 Up Next video feed cards with channel logos.
+ * - YouTube Music / Song Mode: Full-bleed top album art hero fading seamlessly into a dynamically extracted
+ *   dark ambient color backdrop, floating [Song | Video] icon pill over top edge, Title/Artist over bottom fade,
+ *   joined Like|Dislike + Lyrics + Comments pill bar, slim white SeekBar, full transport bar
+ *   (Shuffle | Prev | 66dp White Play Circle | Next | Repeat), and bottom Up-Next Queue sheet with filter chips.
  */
 class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayerEngine.Listener {
 
     private lateinit var rootLayout: LinearLayout
-    private lateinit var topBar: LinearLayout
-    private lateinit var pillSongMode: TextView
-    private lateinit var pillVideoMode: TextView
-    private lateinit var btnPip: ImageButton
+
+    // Video Mode Top Bar (compact; hidden in Music full-bleed mode & fullscreen)
+    private lateinit var videoTopBar: LinearLayout
 
     // Video Stage (shown ONLY in Video mode)
     private lateinit var stageContainer: FrameLayout
     private lateinit var surfaceView: SurfaceView
+    private lateinit var captionOverlay: TextView
     private lateinit var overlayControls: FrameLayout
     private lateinit var videoBufferingBar: ProgressBar
     private lateinit var videoErrorText: TextView
     private lateinit var sponsorToast: TextView
     private lateinit var videoPlayPauseBtn: ImageButton
     private lateinit var btnFullscreen: ImageButton
+    private lateinit var btnCaptions: ImageButton
     private lateinit var videoSeekBar: SeekBar
     private lateinit var videoTimeLabel: TextView
     private lateinit var qualityBadge: TextView
 
-    // Shared Scroll Area
+    // Shared Scroll Container
     private lateinit var detailsScroll: ScrollView
     private lateinit var detailsCol: LinearLayout
 
-    // Dedicated Music / Song Deck (shown ONLY in Song/Audio mode — zero overlap on Album Art!)
+    // ---- A. YouTube Music Full-Bleed Song Deck ----
     private lateinit var musicDeck: LinearLayout
+    private lateinit var musicArtHero: FrameLayout
     private lateinit var musicArtworkCover: ImageView
+    private lateinit var musicHeroFade: View
     private lateinit var musicBufferingBar: ProgressBar
     private lateinit var musicErrorText: TextView
     private lateinit var musicTitleView: TextView
     private lateinit var musicArtistView: TextView
-    private lateinit var musicFavBtn: ImageButton
+    private lateinit var musicLikeBtn: LinearLayout
+    private lateinit var musicLikeIcon: ImageView
+    private lateinit var musicLikeCount: TextView
+    private lateinit var musicDislikeCount: TextView
+    private lateinit var musicLyricsPill: TextView
+    private lateinit var musicCommentsPill: TextView
     private lateinit var musicSeekBar: SeekBar
     private lateinit var musicElapsedLabel: TextView
     private lateinit var musicDurationLabel: TextView
+    private lateinit var musicShuffleBtn: ImageButton
     private lateinit var musicPlayPauseBtn: ImageButton
     private lateinit var musicLoopBtn: ImageButton
-    private lateinit var musicSleepBadge: TextView
+    private lateinit var musicMixTitle: TextView
+    private lateinit var musicFilterRow: LinearLayout
 
-    // Video Details Header (shown ONLY in Video mode)
-    private lateinit var videoDetailsHeader: LinearLayout
+    // ---- B. YouTube Video Details Card ----
+    private lateinit var videoDetailsCard: LinearLayout
     private lateinit var videoTitleView: TextView
-    private lateinit var channelAvatar: TextView
-    private lateinit var videoAuthorView: TextView
+    private lateinit var videoMetaView: TextView
+    private lateinit var channelAvatarImg: ImageView
+    private lateinit var channelAvatarFallback: TextView
     private lateinit var subscribeBtn: TextView
-    private lateinit var votesView: TextView
-    private lateinit var videoFavBtn: ImageButton
+    private lateinit var videoLikeIcon: ImageView
+    private lateinit var videoLikeCount: TextView
+    private lateinit var videoDislikeCount: TextView
+    private lateinit var videoQualityPill: TextView
+    private lateinit var videoSpeedPill: TextView
+    private lateinit var videoEqPill: TextView
+    private lateinit var videoDescBtn: TextView
+    private lateinit var videoCommentsBtn: TextView
 
-    // Shared Action Pills & Expandable Info Panels (Lyrics / Description / Comments) & Up Next Queue
-    private lateinit var speedPill: TextView
-    private lateinit var eqPill: TextView
-    private lateinit var loopPill: TextView
-    private lateinit var sleepPill: TextView
-    private lateinit var qualityActionPill: TextView
-    private lateinit var lyricsTogglePill: TextView
-    private lateinit var descTogglePill: TextView
-    private lateinit var commentsTogglePill: TextView
+    // Shared Expandable Info Card (Lyrics / Description / Comments) & Up Next Queue
     private lateinit var infoPanelCard: LinearLayout
     private lateinit var queueContainer: LinearLayout
 
     private var isFullscreen = false
+    private var isVerticalVideo = false
     private var isSeeking = false
-    private var lastRydVideoId = ""
+    private var currentAmbientColor = Color.parseColor("#1B1620")
+    private var lastMetaVideoId = ""
     private var lastLoadedArtUrl = ""
     private var isChannelSubscribed = false
     private var activeInfoPanel: String = "" // "", "lyrics", "desc", "comments"
+    private var activeQueueFilter: Int = 0
     private var cachedLyricsVideoId = ""
     private var cachedLyricsText = ""
     private var cachedCommentsVideoId = ""
     private var cachedComments: List<CommentItem> = emptyList()
+    private var cachedCaptionTracks: List<CaptionTrack> = emptyList()
+    private var activeCaptionCues: List<CaptionCue> = emptyList()
+    private var captionsEnabled = false
     private var pipReceiverRegistered = false
 
     private var swipeStartY = 0f
@@ -139,7 +158,16 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
     private var swipeMode = 0 // 0=none, 1=brightness, 2=volume
     private var swipeStartVal = 0f
 
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val ioExecutor = Executors.newFixedThreadPool(2)
+
+    private val avatarColors = intArrayOf(
+        Color.parseColor("#E11D48"),
+        Color.parseColor("#7C3AED"),
+        Color.parseColor("#2563EB"),
+        Color.parseColor("#059669"),
+        Color.parseColor("#D97706"),
+        Color.parseColor("#0891B2")
+    )
 
     private val autoHideOverlay = Runnable {
         if (NativeMediaPlayerEngine.snapshot.isPlaying && !NativeMediaPlayerEngine.snapshot.isAudioOnly) {
@@ -188,7 +216,7 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
-            topBar.visibility = View.GONE
+            videoTopBar.visibility = View.GONE
             detailsScroll.visibility = View.GONE
             overlayControls.visibility = View.GONE
             sponsorToast.visibility = View.GONE
@@ -232,63 +260,33 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
     private fun buildUi() {
         rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(palette.bg)
+            setBackgroundColor(Color.BLACK)
         }
         applyRootInsetsPadding(rootLayout, applyTop = true, applyBottom = true)
 
-        // 1. Top Bar with Back + Song | Video Switcher + PiP
-        topBar = LinearLayout(this).apply {
+        // 1. Compact Video Mode Top Bar (Back | [Song | Video] | PiP | More)
+        videoTopBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            setBackgroundColor(palette.bg)
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            setBackgroundColor(Color.BLACK)
         }
-        topBar.addView(
-            makeIconButton(R.drawable.ic_back, getString(R.string.cd_back), palette.textPrimary, sizeDp = 40, padDp = 9) {
+        videoTopBar.addView(
+            makeIconButton(R.drawable.ic_back, getString(R.string.cd_back), Color.WHITE, sizeDp = 38, padDp = 8) {
                 finish()
             }
         )
-        topBar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f) })
-
-        val switcherGroup = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(3), dp(3), dp(3), dp(3))
-            background = UiDrawables.card(palette.surfaceElevated, palette.border, dpF(18f), dp(1))
-        }
-        pillSongMode = TextView(this).apply {
-            text = getString(R.string.player_mode_song)
-            textSize = 12.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(16), dp(6), dp(16), dp(6))
-            setOnClickListener {
-                if (!NativeMediaPlayerEngine.snapshot.isAudioOnly) {
-                    NativeMediaPlayerEngine.setAudioOnly(true)
-                }
+        videoTopBar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f) })
+        videoTopBar.addView(buildModeSwitcherPill(isSongSelected = false))
+        videoTopBar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f) })
+        videoTopBar.addView(
+            makeIconButton(R.drawable.ic_pip, getString(R.string.quick_pip), Color.WHITE, sizeDp = 38, padDp = 8) {
+                enterPipSafe()
             }
-        }
-        pillVideoMode = TextView(this).apply {
-            text = getString(R.string.player_mode_video)
-            textSize = 12.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(16), dp(6), dp(16), dp(6))
-            setOnClickListener {
-                if (NativeMediaPlayerEngine.snapshot.isAudioOnly) {
-                    NativeMediaPlayerEngine.setAudioOnly(false)
-                }
-            }
-        }
-        switcherGroup.addView(pillSongMode)
-        switcherGroup.addView(pillVideoMode)
-        topBar.addView(switcherGroup)
+        )
+        rootLayout.addView(videoTopBar)
 
-        topBar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f) })
-        btnPip = makeIconButton(R.drawable.ic_pip, getString(R.string.quick_pip), palette.textPrimary, sizeDp = 40, padDp = 9) {
-            enterPipSafe()
-        }
-        topBar.addView(btnPip)
-        rootLayout.addView(topBar)
-
-        // 2. Video Stage Container (16:9 SurfaceView + Video Overlay — hidden in Song mode!)
+        // 2. Video Stage Container (16:9 OR Tall Portrait for Vertical Videos!)
         stageContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
@@ -304,6 +302,26 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         }
         stageContainer.addView(surfaceView)
 
+        // Crisp YouTube Closed Captions (CC) Subtitle Overlay
+        captionOverlay = TextView(this).apply {
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = UiDrawables.card(Color.parseColor("#BF000000"), Color.TRANSPARENT, dpF(5f), 0)
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                setMargins(dp(16), 0, dp(16), dp(42))
+            }
+        }
+        stageContainer.addView(captionOverlay)
+
+        // Touch gestures: Tap overlay, Double-tap -10s/+10s, Vertical swipe Brightness (left) / Volume (right)
         val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 val show = overlayControls.visibility != View.VISIBLE
@@ -330,9 +348,7 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
             val h = stageContainer.height.coerceAtLeast(1)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    swipeStartX = event.x
-                    swipeStartY = event.y
-                    swipeMode = 0
+                    swipeStartX = event.x; swipeStartY = event.y; swipeMode = 0
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dy = swipeStartY - event.y
@@ -370,13 +386,12 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
                         }
                     }
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    swipeMode = 0
-                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> swipeMode = 0
             }
             true
         }
 
+        // Video Overlay Controls
         overlayControls = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#55000000"))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -385,22 +400,26 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         val topOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(6))
+            setPadding(dp(10), dp(6), dp(10), dp(4))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
         }
         topOverlay.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f) })
+
+        btnCaptions = makeIconButton(R.drawable.ic_captions, getString(R.string.captions_label), Color.WHITE, sizeDp = 34, padDp = 6) {
+            showCaptionsPicker()
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
+        }
+        topOverlay.addView(btnCaptions)
+
         qualityBadge = TextView(this).apply {
             text = "Auto"
-            textSize = 12f
+            textSize = 11.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(Color.WHITE)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setPadding(dp(9), dp(4), dp(9), dp(4))
             background = UiDrawables.clickableCard(
-                Color.parseColor("#99000000"),
-                Color.parseColor("#66FFFFFF"),
-                palette.ripple,
-                dpF(12f),
-                dp(1)
+                Color.parseColor("#99000000"), Color.parseColor("#66FFFFFF"), palette.ripple, dpF(12f), dp(1)
             )
             setOnClickListener { showQualityPicker() }
         }
@@ -413,31 +432,22 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         }
         centerControls.addView(
-            makeIconButton(R.drawable.ic_prev, getString(R.string.cd_prev), Color.WHITE, sizeDp = 46, padDp = 10) {
-                NativeMediaPlayerEngine.playPrevious()
-                scheduleOverlayAutoHide()
+            makeIconButton(R.drawable.ic_prev, getString(R.string.cd_prev), Color.WHITE, sizeDp = 44, padDp = 9) {
+                NativeMediaPlayerEngine.playPrevious(); scheduleOverlayAutoHide()
             }
         )
         videoPlayPauseBtn = makeIconButton(
-            R.drawable.ic_pause,
-            getString(R.string.cd_pause),
-            Color.BLACK,
-            bgColor = Color.WHITE,
-            borderColor = Color.TRANSPARENT,
-            sizeDp = 56,
-            padDp = 13
+            R.drawable.ic_pause, getString(R.string.cd_pause), Color.BLACK, bgColor = Color.WHITE, sizeDp = 54, padDp = 12
         ) {
-            NativeMediaPlayerEngine.togglePlayPause()
-            scheduleOverlayAutoHide()
+            NativeMediaPlayerEngine.togglePlayPause(); scheduleOverlayAutoHide()
         }.apply {
-            background = UiDrawables.clickableCard(Color.WHITE, Color.TRANSPARENT, palette.ripple, dpF(28f), 0)
+            background = UiDrawables.clickableCard(Color.WHITE, Color.TRANSPARENT, palette.ripple, dpF(27f), 0)
             (layoutParams as LinearLayout.LayoutParams).setMargins(dp(20), 0, dp(20), 0)
         }
         centerControls.addView(videoPlayPauseBtn)
         centerControls.addView(
-            makeIconButton(R.drawable.ic_next, getString(R.string.cd_next), Color.WHITE, sizeDp = 46, padDp = 10) {
-                NativeMediaPlayerEngine.playNext()
-                scheduleOverlayAutoHide()
+            makeIconButton(R.drawable.ic_next, getString(R.string.cd_next), Color.WHITE, sizeDp = 44, padDp = 9) {
+                NativeMediaPlayerEngine.playNext(); scheduleOverlayAutoHide()
             }
         )
         overlayControls.addView(centerControls)
@@ -445,7 +455,7 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         val bottomOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(4), dp(8), dp(8))
+            setPadding(dp(12), dp(2), dp(8), dp(6))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
         }
         videoTimeLabel = TextView(this).apply {
@@ -458,8 +468,7 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         videoSeekBar = SeekBar(this).apply {
             max = 1000
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(8)
-                marginEnd = dp(4)
+                marginStart = dp(8); marginEnd = dp(4)
             }
             setOnSeekBarChangeListener(createSeekListener())
         }
@@ -488,9 +497,7 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
             setOnClickListener {
-                NativeMediaPlayerEngine.snapshot.item?.let { item ->
-                    NativeMediaPlayerEngine.playItem(this@PlayerActivity, item)
-                }
+                NativeMediaPlayerEngine.snapshot.item?.let { NativeMediaPlayerEngine.playItem(this@PlayerActivity, it) }
             }
         }
         stageContainer.addView(videoErrorText)
@@ -509,134 +516,40 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         stageContainer.addView(sponsorToast)
         rootLayout.addView(stageContainer)
 
-        // 3. Main Scroll Content (Houses clean Music Deck in Song mode OR Video Details in Video mode + Shared Pills & Up Next)
+        // 3. Main Scroll Content (Full-Bleed Music Deck OR YouTube Video Details + Info Card + Queue)
         detailsScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             isFillViewport = true
         }
         detailsCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(28))
+            setPadding(0, 0, 0, dp(28))
         }
 
-        // ---- A. Authentic YouTube Music Song Deck (zero controls overlapping artwork!) ----
+        // A. Full-Bleed YouTube Music Deck (Screenshots 1 & 2)
         musicDeck = buildMusicDeck()
         detailsCol.addView(musicDeck)
 
-        // ---- B. YouTube Video Details Header ----
-        videoDetailsHeader = buildVideoDetailsHeader()
-        detailsCol.addView(videoDetailsHeader)
+        // B. YouTube Video Details Card with Ambient Glow (Screenshot 3)
+        videoDetailsCard = buildVideoDetailsCard()
+        detailsCol.addView(videoDetailsCard)
 
-        // ---- C. Scrollable Action Pills Row (Quality, Speed, Loop, Sleep, Share) ----
-        val pillsScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setPadding(0, dp(4), 0, dp(12))
-        }
-        val actionsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        qualityActionPill = makeControlPill("${getString(R.string.quality_label)}: Auto") { showQualityPicker() }
-        actionsRow.addView(qualityActionPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
-
-        speedPill = makeControlPill("1.0x") { showSpeedPicker() }
-        actionsRow.addView(speedPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
-
-        eqPill = makeControlPill("EQ") { showEqPicker() }
-        actionsRow.addView(eqPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
-
-        loopPill = makeControlPill(getString(R.string.quick_loop)) {
-            val next = !NativeMediaPlayerEngine.snapshot.isLooping
-            NativeMediaPlayerEngine.setLooping(next)
-            updatePills(NativeMediaPlayerEngine.snapshot)
-        }
-        actionsRow.addView(loopPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
-
-        sleepPill = makeControlPill(getString(R.string.quick_sleep_timer)) { showSleepPicker() }
-        actionsRow.addView(sleepPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) })
-
-        actionsRow.addView(
-            makeControlPill(getString(R.string.action_watch_later)) {
-                val item = NativeMediaPlayerEngine.snapshot.item ?: return@makeControlPill
-                if (!prefs.getAccountProfile().signedIn) {
-                    Toast.makeText(this, R.string.toast_signin_required, Toast.LENGTH_SHORT).show()
-                } else {
-                    ioExecutor.execute {
-                        val ok = InnerTubeClient.addToWatchLater(prefs, item.videoId)
-                        mainHandler.post {
-                            showToastPill(getString(if (ok) R.string.toast_added_watch_later else R.string.empty_feed))
-                        }
-                    }
-                }
-            },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) }
-        )
-
-        actionsRow.addView(
-            makeIconButton(
-                R.drawable.ic_playlist_add,
-                getString(R.string.action_add_to_playlist),
-                palette.textPrimary,
-                bgColor = palette.surfaceElevated,
-                borderColor = palette.border,
-                sizeDp = 36,
-                padDp = 8
-            ) {
-                NativeMediaPlayerEngine.snapshot.item?.let { showAddToPlaylistDialog(it) }
-            },
-            LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(8) }
-        )
-
-        actionsRow.addView(
-            makeIconButton(
-                R.drawable.ic_share,
-                getString(R.string.quick_share_url),
-                palette.textPrimary,
-                bgColor = palette.surfaceElevated,
-                borderColor = palette.border,
-                sizeDp = 36,
-                padDp = 8
-            ) {
-                val item = NativeMediaPlayerEngine.snapshot.item ?: return@makeIconButton
-                val prefix = if (item.isMusic) "https://music.youtube.com/watch?v=" else "https://youtu.be/"
-                try {
-                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "$prefix${item.videoId}"), getString(R.string.quick_share_url)))
-                } catch (_: Throwable) {
-                }
-            }
-        )
-        pillsScroll.addView(actionsRow)
-        detailsCol.addView(pillsScroll)
-
-        // ---- C2. Lyrics / Description / Comments Quick Tabs ----
-        val infoTabsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(8))
-        }
-        lyricsTogglePill = makeControlPill(getString(R.string.sec_lyrics)) { toggleInfoPanel("lyrics") }
-        descTogglePill = makeControlPill(getString(R.string.sec_description)) { toggleInfoPanel("desc") }
-        commentsTogglePill = makeControlPill(getString(R.string.sec_comments)) { toggleInfoPanel("comments") }
-        infoTabsRow.addView(lyricsTogglePill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply { marginEnd = dp(8) })
-        infoTabsRow.addView(descTogglePill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply { marginEnd = dp(8) })
-        infoTabsRow.addView(commentsTogglePill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)))
-        detailsCol.addView(infoTabsRow)
-
+        // C. Expandable Lyrics / Description / Comments Card
         infoPanelCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = UiDrawables.card(palette.surface, palette.border, dpF(12f), dp(1))
+            background = UiDrawables.card(Color.parseColor("#18181D"), Color.parseColor("#2A2A32"), dpF(12f), dp(1))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
+                setMargins(dp(14), dp(6), dp(14), dp(10))
             }
         }
         detailsCol.addView(infoPanelCard)
 
-        // ---- D. Up Next / Radio Queue ----
-        detailsCol.addView(makeSectionLabel(getString(R.string.sec_up_next)))
-        queueContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // D. Up Next / Queue Container (Full-bleed 16:9 cards in Video mode; sleek 48dp song rows in Music mode!)
+        queueContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
         detailsCol.addView(queueContainer)
 
         detailsScroll.addView(detailsCol)
@@ -644,355 +557,553 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         setContentView(rootLayout)
     }
 
+    /**
+     * Compact iconic [🎧 | 📺] Song/Video toggle pill matching Screenshots 1 & 2.
+     */
+    private fun buildModeSwitcherPill(isSongSelected: Boolean): LinearLayout {
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = UiDrawables.card(Color.parseColor("#66000000"), Color.parseColor("#33FFFFFF"), dpF(18f), dp(1))
+        }
+        val btnSong = ImageView(this).apply {
+            setImageResource(R.drawable.ic_headphones)
+            setColorFilter(if (isSongSelected) Color.WHITE else Color.parseColor("#B3FFFFFF"), PorterDuff.Mode.SRC_IN)
+            setPadding(dp(11), dp(5), dp(11), dp(5))
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(30))
+            if (isSongSelected) {
+                background = UiDrawables.card(Color.parseColor("#44FFFFFF"), Color.TRANSPARENT, dpF(15f), 0)
+            }
+            setOnClickListener {
+                if (!NativeMediaPlayerEngine.snapshot.isAudioOnly) NativeMediaPlayerEngine.setAudioOnly(true)
+            }
+        }
+        val btnVid = ImageView(this).apply {
+            setImageResource(R.drawable.ic_youtube)
+            setColorFilter(if (!isSongSelected) Color.WHITE else Color.parseColor("#B3FFFFFF"), PorterDuff.Mode.SRC_IN)
+            setPadding(dp(11), dp(5), dp(11), dp(5))
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(30))
+            if (!isSongSelected) {
+                background = UiDrawables.card(Color.parseColor("#44FFFFFF"), Color.TRANSPARENT, dpF(15f), 0)
+            }
+            setOnClickListener {
+                if (NativeMediaPlayerEngine.snapshot.isAudioOnly) NativeMediaPlayerEngine.setAudioOnly(false)
+            }
+        }
+        pill.addView(btnSong)
+        pill.addView(btnVid)
+        return pill
+    }
+
+    /**
+     * Full-bleed edge-to-edge YouTube Music Song Player matching Screenshots 1 & 2!
+     */
     private fun buildMusicDeck(): LinearLayout {
         val deck = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
             visibility = View.GONE
-            setPadding(dp(4), dp(8), dp(4), dp(12))
         }
 
-        // Unobstructed Centered Rounded Square Album Art
-        val artSize = (resources.displayMetrics.widthPixels - dp(80)).coerceIn(dp(220), dp(300))
-        val artBox = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(artSize, artSize).apply {
-                bottomMargin = dp(20)
-            }
+        // 1. Full-Bleed Edge-to-Edge Album Art Hero with Floating Top Bar & Bottom Fade
+        val heroHeight = (resources.displayMetrics.heightPixels * 0.45f).toInt().coerceIn(dp(300), dp(420))
+        musicArtHero = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, heroHeight)
         }
         musicArtworkCover = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            setBackgroundColor(palette.surfaceElevated)
+            setBackgroundColor(Color.parseColor("#18141E"))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
-        roundCorners(musicArtworkCover, 14f)
-        artBox.addView(musicArtworkCover)
+        musicArtHero.addView(musicArtworkCover)
+
+        // Subtle top vignette for crisp white icons
+        musicArtHero.addView(View(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#88000000"), Color.TRANSPARENT)
+            )
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(80), Gravity.TOP)
+        })
+
+        // Smooth bottom fade into dynamic ambient backdrop color
+        musicHeroFade = View(this).apply {
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(155), Gravity.BOTTOM)
+        }
+        musicArtHero.addView(musicHeroFade)
+
+        // Floating Top Bar inside Hero: Back | [🎧 | 📺] | EQ/Tune | More (⋮)
+        val floatingTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(6))
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
+        }
+        floatingTop.addView(
+            makeIconButton(R.drawable.ic_back, getString(R.string.cd_back), Color.WHITE, sizeDp = 40, padDp = 9) { finish() }
+        )
+        floatingTop.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f) })
+        floatingTop.addView(buildModeSwitcherPill(isSongSelected = true))
+        floatingTop.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f) })
+        floatingTop.addView(
+            makeIconButton(R.drawable.ic_tune, getString(R.string.pref_equalizer), Color.WHITE, sizeDp = 38, padDp = 8) {
+                showEqPicker()
+            }
+        )
+        floatingTop.addView(
+            makeIconButton(R.drawable.ic_more, "More", Color.WHITE, sizeDp = 38, padDp = 8) {
+                showMusicMoreMenu()
+            }
+        )
+        musicArtHero.addView(floatingTop)
 
         musicBufferingBar = ProgressBar(this).apply {
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
         }
-        artBox.addView(musicBufferingBar)
-        deck.addView(artBox)
+        musicArtHero.addView(musicBufferingBar)
+
+        // Title + Artist anchored cleanly at bottom of Hero fade (exact Screenshot 1 & 2 look!)
+        val titleOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(12))
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
+        }
+        musicTitleView = TextView(this).apply {
+            textSize = 22f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        musicArtistView = TextView(this).apply {
+            textSize = 14.5f
+            setTextColor(Color.parseColor("#D4D4D8"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, 0)
+        }
+        titleOverlay.addView(musicTitleView)
+        titleOverlay.addView(musicArtistView)
+        musicArtHero.addView(titleOverlay)
+        deck.addView(musicArtHero)
 
         musicErrorText = TextView(this).apply {
             textSize = 13f
             setTextColor(palette.danger)
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(8), dp(12), dp(10))
+            setPadding(dp(16), dp(6), dp(16), dp(6))
             visibility = View.GONE
             setOnClickListener {
-                NativeMediaPlayerEngine.snapshot.item?.let { item ->
-                    NativeMediaPlayerEngine.playItem(this@PlayerActivity, item)
-                }
+                NativeMediaPlayerEngine.snapshot.item?.let { NativeMediaPlayerEngine.playItem(this@PlayerActivity, it) }
             }
         }
         deck.addView(musicErrorText)
 
-        // Title + Artist + Favorite Heart Row
-        val titleRow = LinearLayout(this).apply {
+        // 2. Horizontal Action Pills Row (Screenshot 2: [👍 30 B | 👎 333] [Şarkı Sözleri] [Yorumlar] [Paylaş])
+        val pillScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(dp(16), dp(4), dp(16), dp(12))
+        }
+        val pillRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(14)
-            }
         }
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
-            }
+
+        // Joined Like | Dislike translucent pill
+        musicLikeBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            background = UiDrawables.clickableCard(Color.parseColor("#24FFFFFF"), Color.TRANSPARENT, palette.ripple, dpF(20f), 0)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(10) }
+            setOnClickListener { toggleFavoriteCurrent() }
         }
-        musicTitleView = TextView(this).apply {
-            textSize = 20f
+        musicLikeIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_thumb_up)
+            setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+            layoutParams = LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(6) }
+        }
+        musicLikeCount = TextView(this).apply {
+            text = "Beğen"
+            textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(palette.textPrimary)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(Color.WHITE)
         }
-        musicArtistView = TextView(this).apply {
-            textSize = 14.5f
-            setTextColor(palette.textSecondary)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(3), 0, 0)
+        val divider = View(this).apply {
+            setBackgroundColor(Color.parseColor("#33FFFFFF"))
+            layoutParams = LinearLayout.LayoutParams(dp(1), dp(16)).apply { setMargins(dp(10), 0, dp(10), 0) }
         }
-        titleCol.addView(musicTitleView)
-        titleCol.addView(musicArtistView)
-        titleRow.addView(titleCol)
+        val dislikeIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_thumb_down)
+            setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+            layoutParams = LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(5) }
+        }
+        musicDislikeCount = TextView(this).apply {
+            text = ""
+            textSize = 13f
+            setTextColor(Color.parseColor("#E4E4E7"))
+        }
+        musicLikeBtn.addView(musicLikeIcon)
+        musicLikeBtn.addView(musicLikeCount)
+        musicLikeBtn.addView(divider)
+        musicLikeBtn.addView(dislikeIcon)
+        musicLikeBtn.addView(musicDislikeCount)
+        pillRow.addView(musicLikeBtn)
 
-        musicFavBtn = makeIconButton(
-            R.drawable.ic_favorite_border,
-            getString(R.string.cd_favorite),
-            palette.textPrimary,
-            sizeDp = 42,
-            padDp = 9
-        ) {
-            toggleFavoriteCurrent()
-        }
-        titleRow.addView(musicFavBtn)
-        deck.addView(titleRow)
+        musicLyricsPill = makeGlassPill(getString(R.string.sec_lyrics)) { toggleInfoPanel("lyrics") }
+        pillRow.addView(musicLyricsPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(10) })
 
-        // Crisp White Music SeekBar + Split Timestamps Underneath
+        musicCommentsPill = makeGlassPill(getString(R.string.sec_comments)) { toggleInfoPanel("comments") }
+        pillRow.addView(musicCommentsPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(10) })
+
+        pillRow.addView(
+            makeGlassPill(getString(R.string.action_add_to_playlist)) {
+                NativeMediaPlayerEngine.snapshot.item?.let { showAddToPlaylistDialog(it) }
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(10) }
+        )
+
+        pillRow.addView(
+            makeGlassPill(getString(R.string.quick_share_url)) { shareCurrentItem() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36))
+        )
+        pillScroll.addView(pillRow)
+        deck.addView(pillScroll)
+
+        // 3. Slim Pure-White SeekBar + Split Timestamps
+        val seekWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(2), dp(12), dp(10))
+        }
         musicSeekBar = SeekBar(this).apply {
             max = 1000
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setOnSeekBarChangeListener(createSeekListener())
         }
-        tintSeekBar(
-            musicSeekBar,
-            if (palette.isDark) Color.WHITE else Color.parseColor("#111827"),
-            if (palette.isDark) Color.parseColor("#44FFFFFF") else Color.parseColor("#33000000")
-        )
-        deck.addView(musicSeekBar)
+        tintSeekBar(musicSeekBar, Color.WHITE, Color.parseColor("#3DFFFFFF"))
+        seekWrap.addView(musicSeekBar)
 
         val timeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(4), 0, dp(4), dp(14))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setPadding(dp(8), 0, dp(8), 0)
         }
         musicElapsedLabel = TextView(this).apply {
-            text = "0:00"
-            textSize = 12f
-            setTextColor(palette.textSecondary)
+            text = "0:00"; textSize = 11.5f; setTextColor(Color.parseColor("#B3FFFFFF"))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         musicDurationLabel = TextView(this).apply {
-            text = "0:00"
-            textSize = 12f
-            gravity = Gravity.END
-            setTextColor(palette.textSecondary)
+            text = "0:00"; textSize = 11.5f; setTextColor(Color.parseColor("#B3FFFFFF")); gravity = Gravity.END
         }
         timeRow.addView(musicElapsedLabel)
         timeRow.addView(musicDurationLabel)
-        deck.addView(timeRow)
+        seekWrap.addView(timeRow)
+        deck.addView(seekWrap)
 
-        // Authentic YouTube Music Transport Row: Loop | Prev | 64dp White Play Circle | Next | Sleep
-        val transportRow = LinearLayout(this).apply {
+        // 4. Iconic Full-Width Transport Row: Shuffle | Prev | 66dp Pure White Play Circle | Next | Repeat
+        val transport = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(12)
-            }
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(4), dp(18), dp(18))
         }
-        musicLoopBtn = makeIconButton(R.drawable.ic_loop, getString(R.string.quick_loop), palette.textSecondary, sizeDp = 42, padDp = 10) {
+        musicShuffleBtn = makeIconButton(R.drawable.ic_shuffle, "Shuffle", Color.WHITE, sizeDp = 42, padDp = 10) {
+            NativeMediaPlayerEngine.toggleShuffle()
+        }
+        transport.addView(musicShuffleBtn)
+        transport.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f) })
+        transport.addView(
+            makeIconButton(R.drawable.ic_prev, getString(R.string.cd_prev), Color.WHITE, sizeDp = 48, padDp = 10) {
+                NativeMediaPlayerEngine.playPrevious()
+            }
+        )
+        musicPlayPauseBtn = makeIconButton(
+            R.drawable.ic_pause, getString(R.string.cd_pause), Color.BLACK, bgColor = Color.WHITE, sizeDp = 66, padDp = 15
+        ) {
+            NativeMediaPlayerEngine.togglePlayPause()
+        }.apply {
+            background = UiDrawables.clickableCard(Color.WHITE, Color.TRANSPARENT, palette.ripple, dpF(33f), 0)
+            (layoutParams as LinearLayout.LayoutParams).setMargins(dp(18), 0, dp(18), 0)
+        }
+        transport.addView(musicPlayPauseBtn)
+        transport.addView(
+            makeIconButton(R.drawable.ic_next, getString(R.string.cd_next), Color.WHITE, sizeDp = 48, padDp = 10) {
+                NativeMediaPlayerEngine.playNext()
+            }
+        )
+        transport.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f) })
+        musicLoopBtn = makeIconButton(R.drawable.ic_loop, getString(R.string.quick_loop), Color.WHITE, sizeDp = 42, padDp = 10) {
             val next = !NativeMediaPlayerEngine.snapshot.isLooping
             NativeMediaPlayerEngine.setLooping(next)
             updatePills(NativeMediaPlayerEngine.snapshot)
         }
-        transportRow.addView(musicLoopBtn)
-        transportRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f) })
+        transport.addView(musicLoopBtn)
+        deck.addView(transport)
 
-        transportRow.addView(
-            makeIconButton(R.drawable.ic_prev, getString(R.string.cd_prev), palette.textPrimary, sizeDp = 48, padDp = 10) {
-                NativeMediaPlayerEngine.playPrevious()
+        // 5. Bottom Up-Next Sheet Header (Handle + Mix Title + Queue Filter Chips matching Screenshot 1!)
+        val handleWrap = FrameLayout(this).apply {
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        handleWrap.addView(View(this).apply {
+            background = UiDrawables.card(Color.parseColor("#55FFFFFF"), Color.TRANSPARENT, dpF(2f), 0)
+            layoutParams = FrameLayout.LayoutParams(dp(36), dp(4), Gravity.CENTER)
+        })
+        deck.addView(handleWrap)
+
+        val mixHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(2), dp(12), dp(8))
+        }
+        musicMixTitle = TextView(this).apply {
+            text = getString(R.string.sec_up_next)
+            textSize = 15.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        }
+        mixHeader.addView(musicMixTitle)
+        mixHeader.addView(
+            makeIconButton(R.drawable.ic_playlist_add, getString(R.string.action_add_to_playlist), Color.WHITE, sizeDp = 36, padDp = 7) {
+                NativeMediaPlayerEngine.snapshot.item?.let { showAddToPlaylistDialog(it) }
             }
         )
-        val circleBg = if (palette.isDark) Color.WHITE else Color.parseColor("#111827")
-        val circleFg = if (palette.isDark) Color.BLACK else Color.WHITE
-        musicPlayPauseBtn = makeIconButton(
-            R.drawable.ic_pause,
-            getString(R.string.cd_pause),
-            circleFg,
-            bgColor = circleBg,
-            sizeDp = 64,
-            padDp = 15
-        ) {
-            NativeMediaPlayerEngine.togglePlayPause()
-        }.apply {
-            background = UiDrawables.clickableCard(circleBg, Color.TRANSPARENT, palette.ripple, dpF(32f), 0)
-            (layoutParams as LinearLayout.LayoutParams).setMargins(dp(18), 0, dp(18), 0)
-        }
-        transportRow.addView(musicPlayPauseBtn)
+        deck.addView(mixHeader)
 
-        transportRow.addView(
-            makeIconButton(R.drawable.ic_next, getString(R.string.cd_next), palette.textPrimary, sizeDp = 48, padDp = 10) {
-                NativeMediaPlayerEngine.playNext()
-            }
-        )
-        transportRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f) })
-
-        musicSleepBadge = TextView(this).apply {
-            text = "⏱"
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(palette.textSecondary)
-            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
-            background = UiDrawables.clickableCard(Color.TRANSPARENT, Color.TRANSPARENT, palette.ripple, dpF(21f), 0)
-            setOnClickListener { showSleepPicker() }
+        val filterScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(dp(16), 0, dp(16), dp(8))
         }
-        transportRow.addView(musicSleepBadge)
-        deck.addView(transportRow)
+        musicFilterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        rebuildQueueFilterChips()
+        filterScroll.addView(musicFilterRow)
+        deck.addView(filterScroll)
 
         return deck
     }
 
-    private fun buildVideoDetailsHeader(): LinearLayout {
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+    private fun rebuildQueueFilterChips() {
+        musicFilterRow.removeAllViews()
+        val labels = listOf(
+            getString(R.string.chip_all),
+            getString(R.string.queue_filter_familiar),
+            getString(R.string.queue_filter_popular),
+            getString(R.string.queue_filter_discover)
+        )
+        labels.forEachIndexed { idx, lbl ->
+            val sel = idx == activeQueueFilter
+            val chip = TextView(this).apply {
+                text = lbl
+                textSize = 12.5f
+                typeface = Typeface.create("sans-serif-medium", if (sel) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(if (sel) Color.BLACK else Color.WHITE)
+                setPadding(dp(13), dp(6), dp(13), dp(6))
+                background = UiDrawables.clickableCard(
+                    if (sel) Color.WHITE else Color.parseColor("#24FFFFFF"),
+                    Color.TRANSPARENT,
+                    palette.ripple,
+                    dpF(8f),
+                    0
+                )
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(8)
+                }
+                setOnClickListener {
+                    activeQueueFilter = idx
+                    rebuildQueueFilterChips()
+                    if (idx > 0) NativeMediaPlayerEngine.toggleShuffle()
+                }
+            }
+            musicFilterRow.addView(chip)
         }
+    }
+
+    /**
+     * Authentic YouTube Video Details Card with Ambient Mode glow & REAL Circular Channel Logo (Screenshot 3!)
+     */
+    private fun buildVideoDetailsCard(): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(8))
+        }
+
         videoTitleView = TextView(this).apply {
             textSize = 17.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(palette.textPrimary)
-            setPadding(0, dp(4), 0, 0)
+            setTextColor(Color.WHITE)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
         }
-        header.addView(videoTitleView)
+        card.addView(videoTitleView)
 
+        videoMetaView = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#B3FFFFFF"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(4), 0, dp(10))
+            setOnClickListener { toggleInfoPanel("desc") }
+        }
+        card.addView(videoMetaView)
+
+        // Single-Row Channel Logo + Subscribe + Like/Dislike + Share + More (exact Screenshot 3 layout!)
         val channelRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, dp(10))
+            setPadding(0, 0, 0, dp(10))
         }
-        channelAvatar = TextView(this).apply {
-            textSize = 14f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            background = UiDrawables.card(palette.accentYoutube, Color.TRANSPARENT, dpF(17f), 0)
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(10) }
-        }
-        channelRow.addView(channelAvatar)
-
-        videoAuthorView = TextView(this).apply {
-            textSize = 14.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(palette.textPrimary)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
-            }
-        }
-        channelRow.addView(videoAuthorView)
+        val (avBox, avImg, avFallback) = createCircularAvatar(36)
+        (avBox.layoutParams as LinearLayout.LayoutParams).marginEnd = dp(10)
+        channelAvatarImg = avImg
+        channelAvatarFallback = avFallback
+        channelRow.addView(avBox)
 
         subscribeBtn = TextView(this).apply {
             text = getString(R.string.action_subscribe)
-            textSize = 12f
+            textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(8)
-            }
+            setPadding(dp(14), dp(7), dp(14), dp(7))
             setOnClickListener { toggleSubscribeChannel() }
         }
         updateSubscribeButton()
         channelRow.addView(subscribeBtn)
 
-        votesView = TextView(this).apply {
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(palette.textPrimary)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            background = UiDrawables.card(palette.surfaceElevated, palette.border, dpF(16f), dp(1))
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = dp(8)
-            }
-        }
-        channelRow.addView(votesView)
+        channelRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f) })
 
-        videoFavBtn = makeIconButton(
-            R.drawable.ic_favorite_border,
-            getString(R.string.cd_favorite),
-            palette.textPrimary,
-            bgColor = palette.surfaceElevated,
-            borderColor = palette.border,
-            sizeDp = 36,
-            padDp = 8
-        ) {
-            toggleFavoriteCurrent()
+        // Compact Like + Dislike buttons
+        val likeBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            background = UiDrawables.clickableCard(Color.TRANSPARENT, Color.TRANSPARENT, palette.ripple, dpF(10f), 0)
+            setOnClickListener { toggleFavoriteCurrent() }
         }
-        channelRow.addView(videoFavBtn)
-        header.addView(channelRow)
-        return header
+        videoLikeIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_thumb_up)
+            setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+        }
+        videoLikeCount = TextView(this).apply {
+            text = ""; textSize = 10.5f; setTextColor(Color.parseColor("#D4D4D8"))
+        }
+        likeBox.addView(videoLikeIcon)
+        likeBox.addView(videoLikeCount)
+        channelRow.addView(likeBox)
+
+        val dislikeBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        dislikeBox.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_thumb_down)
+            setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+        })
+        videoDislikeCount = TextView(this).apply {
+            text = ""; textSize = 10.5f; setTextColor(Color.parseColor("#D4D4D8"))
+        }
+        dislikeBox.addView(videoDislikeCount)
+        channelRow.addView(dislikeBox)
+
+        channelRow.addView(
+            makeIconButton(R.drawable.ic_share, getString(R.string.quick_share_url), Color.WHITE, sizeDp = 36, padDp = 8) {
+                shareCurrentItem()
+            }
+        )
+        channelRow.addView(
+            makeIconButton(R.drawable.ic_more, "More", Color.WHITE, sizeDp = 36, padDp = 8) {
+                showMusicMoreMenu()
+            }
+        )
+        card.addView(channelRow)
+
+        // Compact Scrollable Utility Pills (Quality, Speed, EQ, CC, Comments, Description, Watch Later)
+        val utilScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, 0, 0, dp(4))
+        }
+        val utilRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        videoCommentsBtn = makeGlassPill(getString(R.string.sec_comments)) { toggleInfoPanel("comments") }
+        utilRow.addView(videoCommentsBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(8) })
+
+        videoDescBtn = makeGlassPill(getString(R.string.sec_description)) { toggleInfoPanel("desc") }
+        utilRow.addView(videoDescBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(8) })
+
+        videoQualityPill = makeGlassPill("${getString(R.string.quality_label)}: Auto") { showQualityPicker() }
+        utilRow.addView(videoQualityPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(8) })
+
+        videoSpeedPill = makeGlassPill("1.0x") { showSpeedPicker() }
+        utilRow.addView(videoSpeedPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(8) })
+
+        videoEqPill = makeGlassPill("EQ") { showEqPicker() }
+        utilRow.addView(videoEqPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(8) })
+
+        utilRow.addView(
+            makeGlassPill("CC") { showCaptionsPicker() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)).apply { marginEnd = dp(8) }
+        )
+        utilRow.addView(
+            makeGlassPill(getString(R.string.action_watch_later)) { saveCurrentToWatchLater() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32))
+        )
+        utilScroll.addView(utilRow)
+        card.addView(utilScroll)
+
+        return card
     }
 
-    private fun toggleSubscribeChannel() {
-        val chId = NativeMediaPlayerEngine.resolvedStreams?.channelId.orEmpty()
-        if (!prefs.getAccountProfile().signedIn) {
-            Toast.makeText(this, R.string.toast_signin_required, Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (chId.isBlank()) return
-        val nextSub = !isChannelSubscribed
-        isChannelSubscribed = nextSub
-        updateSubscribeButton()
-        ioExecutor.execute {
-            val ok = InnerTubeClient.setChannelSubscription(prefs, chId, nextSub)
-            mainHandler.post {
-                if (!ok) {
-                    isChannelSubscribed = !nextSub
-                    updateSubscribeButton()
-                } else {
-                    showToastPill(getString(if (nextSub) R.string.action_subscribed else R.string.action_subscribe))
-                }
-            }
-        }
-    }
-
-    private fun updateSubscribeButton() {
-        if (!::subscribeBtn.isInitialized) return
-        subscribeBtn.text = getString(if (isChannelSubscribed) R.string.action_subscribed else R.string.action_subscribe)
-        if (isChannelSubscribed) {
-            subscribeBtn.setTextColor(palette.textSecondary)
-            subscribeBtn.background = UiDrawables.clickableCard(palette.surfaceElevated, palette.border, palette.ripple, dpF(16f), dp(1))
-        } else {
-            val bg = if (palette.isDark) Color.WHITE else Color.parseColor("#111827")
-            val fg = if (palette.isDark) Color.BLACK else Color.WHITE
-            subscribeBtn.setTextColor(fg)
-            subscribeBtn.background = UiDrawables.clickableCard(bg, Color.TRANSPARENT, palette.ripple, dpF(16f), 0)
-        }
-    }
-
-    private fun createSeekListener(): SeekBar.OnSeekBarChangeListener {
-        return object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    val dur = NativeMediaPlayerEngine.snapshot.durationMs
-                    val target = (dur * progress) / 1000L
-                    videoTimeLabel.text = "${formatMs(target)} / ${formatMs(dur)}"
-                    musicElapsedLabel.text = formatMs(target)
-                    musicDurationLabel.text = formatMs(dur)
-                }
-            }
-            override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
-            override fun onStopTrackingTouch(sb: SeekBar?) {
-                isSeeking = false
-                val dur = NativeMediaPlayerEngine.snapshot.durationMs
-                NativeMediaPlayerEngine.seekTo((dur * (sb?.progress ?: 0)) / 1000L)
-                scheduleOverlayAutoHide()
-            }
-        }
-    }
-
-    private fun toggleFavoriteCurrent() {
-        val snap = NativeMediaPlayerEngine.snapshot
-        val item = snap.item ?: return
-        val added = prefs.toggleFavorite(item)
-        updateFavoriteButtons(item.videoId)
-        if (prefs.getAccountProfile().signedIn) {
-            val isMus = item.isMusic || snap.isAudioOnly
-            ioExecutor.execute {
-                InnerTubeClient.setVideoLike(prefs, item.videoId, added, isMus)
-            }
-        }
-        Toast.makeText(this, if (added) R.string.toast_fav_added else R.string.toast_fav_removed, Toast.LENGTH_SHORT).show()
-    }
-
-    private fun makeControlPill(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+    private fun makeGlassPill(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
         text = label
         textSize = 12.5f
         gravity = Gravity.CENTER
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        setTextColor(palette.textPrimary)
-        setPadding(dp(12), dp(6), dp(12), dp(6))
-        background = UiDrawables.clickableCard(palette.surfaceElevated, palette.border, palette.ripple, dpF(18f), dp(1))
+        setTextColor(Color.WHITE)
+        setPadding(dp(13), dp(5), dp(13), dp(5))
+        background = UiDrawables.clickableCard(Color.parseColor("#24FFFFFF"), Color.TRANSPARENT, palette.ripple, dpF(18f), 0)
         setOnClickListener { onClick() }
     }
+
+    private fun applyMusicAmbientColor(ambient: Int) {
+        currentAmbientColor = ambient
+        val darkBottom = Color.rgb(
+            (Color.red(ambient) * 0.55f).toInt().coerceAtLeast(10),
+            (Color.green(ambient) * 0.55f).toInt().coerceAtLeast(10),
+            (Color.blue(ambient) * 0.55f).toInt().coerceAtLeast(12)
+        )
+        musicHeroFade.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Color.TRANSPARENT, (ambient and 0x00FFFFFF) or 0xAA000000.toInt(), ambient)
+        )
+        if (NativeMediaPlayerEngine.snapshot.isAudioOnly) {
+            rootLayout.background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(ambient, darkBottom, Color.parseColor("#0D0C10"))
+            )
+        } else {
+            videoDetailsCard.background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(ambient, Color.BLACK)
+            )
+        }
+    }
+
+    // ---- Vertical Video Smart Sizing & Orientation (NEVER forces landscape on 9:16!) ----
 
     private fun applyVideoStageHeight(fullscreen: Boolean) {
         if (fullscreen) {
             stageContainer.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        } else if (isVerticalVideo) {
+            val screenH = resources.displayMetrics.heightPixels
+            val tallH = (screenH * 0.56f).toInt().coerceIn(dp(340), dp(520))
+            stageContainer.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, tallH)
         } else {
             val screenW = resources.displayMetrics.widthPixels
             val h = (screenW * 9f / 16f).toInt().coerceIn(dp(205), dp(340))
@@ -1002,38 +1113,28 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
 
     private fun applyModeLayout(isSong: Boolean, fullscreen: Boolean) {
         if (fullscreen && !isSong) {
-            topBar.visibility = View.GONE
+            videoTopBar.visibility = View.GONE
             detailsScroll.visibility = View.GONE
             stageContainer.visibility = View.VISIBLE
             applyVideoStageHeight(true)
             return
         }
 
-        topBar.visibility = View.VISIBLE
         detailsScroll.visibility = View.VISIBLE
 
         if (isSong) {
+            videoTopBar.visibility = View.GONE
             stageContainer.visibility = View.GONE
             musicDeck.visibility = View.VISIBLE
-            videoDetailsHeader.visibility = View.GONE
-            btnPip.visibility = View.INVISIBLE
-            rootLayout.background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(
-                    if (palette.isDark) Color.parseColor("#240B17") else Color.parseColor("#F5E8F0"),
-                    palette.bg,
-                    palette.bg
-                )
-            )
-            topBar.setBackgroundColor(Color.TRANSPARENT)
+            videoDetailsCard.visibility = View.GONE
+            applyMusicAmbientColor(currentAmbientColor)
         } else {
+            videoTopBar.visibility = View.VISIBLE
             stageContainer.visibility = View.VISIBLE
             applyVideoStageHeight(false)
             musicDeck.visibility = View.GONE
-            videoDetailsHeader.visibility = View.VISIBLE
-            btnPip.visibility = View.VISIBLE
-            rootLayout.setBackgroundColor(palette.bg)
-            topBar.setBackgroundColor(palette.bg)
+            videoDetailsCard.visibility = View.VISIBLE
+            rootLayout.setBackgroundColor(Color.BLACK)
             NativeMediaPlayerEngine.attachSurface(surfaceView.holder)
         }
     }
@@ -1041,10 +1142,18 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
     private fun toggleFullscreen(enter: Boolean) {
         isFullscreen = enter
         applyModeLayout(NativeMediaPlayerEngine.snapshot.isAudioOnly, enter)
-        if (prefs.autoLandscapeFullscreen) {
-            requestedOrientation = if (enter) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (enter) {
+            if (isVerticalVideo) {
+                // Keep vertical 9:16 videos upright in portrait fullscreen!
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            } else if (prefs.autoLandscapeFullscreen) {
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+        } else {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         applyImmersiveBars(enter)
+        fitSurfaceAspect(NativeMediaPlayerEngine.videoWidth, NativeMediaPlayerEngine.videoHeight)
     }
 
     private fun applyImmersiveBars(enable: Boolean) {
@@ -1077,6 +1186,13 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
 
     private fun fitSurfaceAspect(videoW: Int, videoH: Int) {
         if (videoW <= 0 || videoH <= 0) return
+        val vertical = videoH > videoW
+        if (vertical != isVerticalVideo) {
+            isVerticalVideo = vertical
+            if (!isInPictureInPictureMode && !NativeMediaPlayerEngine.snapshot.isAudioOnly) {
+                applyVideoStageHeight(isFullscreen)
+            }
+        }
         stageContainer.post {
             val cw = stageContainer.width
             val ch = stageContainer.height
@@ -1094,20 +1210,32 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         }
     }
 
+    // ---- Snapshot & Live Captions Updates ----
+
     override fun onSnapshotChanged(snapshot: PlayerSnapshot) {
         val item = snapshot.item
         val cleanTitle = item?.title?.ifBlank { item.videoId } ?: getString(R.string.app_name)
         val cleanAuthor = item?.author.orEmpty()
+        val isSong = snapshot.isAudioOnly
 
         videoTitleView.text = cleanTitle
-        videoAuthorView.text = cleanAuthor
-        channelAvatar.text = cleanAuthor.firstOrNull()?.uppercaseChar()?.toString() ?: "L"
+        val metaLine = buildString {
+            if (cleanAuthor.isNotBlank()) append(cleanAuthor)
+            if (!item?.subtitle.isNullOrBlank()) {
+                if (isNotEmpty()) append(" • ")
+                append(item?.subtitle)
+            }
+            if (isNotEmpty()) append(" • ")
+            append(getString(R.string.more_info))
+        }
+        videoMetaView.text = metaLine
 
         musicTitleView.text = cleanTitle
         musicArtistView.text = cleanAuthor.ifBlank { item?.subtitle.orEmpty() }
+        musicMixTitle.text = if (cleanTitle.isNotBlank()) "$cleanTitle Mix" else getString(R.string.sec_up_next)
 
         qualityBadge.text = snapshot.activeQuality
-        qualityActionPill.text = "${getString(R.string.quality_label)}: ${snapshot.activeQuality}"
+        videoQualityPill.text = "${getString(R.string.quality_label)}: ${snapshot.activeQuality}"
 
         val playIcon = if (snapshot.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
         videoPlayPauseBtn.setImageResource(playIcon)
@@ -1117,20 +1245,16 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         videoBufferingBar.visibility = bufVis
         musicBufferingBar.visibility = bufVis
 
-        // Song | Video top switcher styling
-        val isSong = snapshot.isAudioOnly
-        pillSongMode.background = if (isSong) UiDrawables.card(Color.WHITE, Color.TRANSPARENT, dpF(14f), 0) else null
-        pillSongMode.setTextColor(if (isSong) Color.BLACK else palette.textSecondary)
-        pillVideoMode.background = if (!isSong) UiDrawables.card(Color.WHITE, Color.TRANSPARENT, dpF(14f), 0) else null
-        pillVideoMode.setTextColor(if (!isSong) Color.BLACK else palette.textSecondary)
-
         if (!isInPictureInPictureMode) {
             applyModeLayout(isSong, isFullscreen)
         }
 
-        if (isSong && item != null && item.thumbnailUrl.isNotBlank() && item.thumbnailUrl != lastLoadedArtUrl) {
+        // Load artwork + extract dynamic Ambient Mode / Music backdrop tint!
+        if (item != null && item.thumbnailUrl.isNotBlank() && item.thumbnailUrl != lastLoadedArtUrl) {
             lastLoadedArtUrl = item.thumbnailUrl
-            ImageLoader.loadInto(musicArtworkCover, item.thumbnailUrl)
+            ImageLoader.loadIntoWithAmbient(musicArtworkCover, item.thumbnailUrl) { ambient ->
+                applyMusicAmbientColor(ambient)
+            }
         }
 
         if (snapshot.errorMessage != null) {
@@ -1155,27 +1279,70 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
             musicSeekBar.progress = prog
         }
 
+        // Sync live Closed Captions overlay
+        if (captionsEnabled && !isSong && activeCaptionCues.isNotEmpty()) {
+            val pos = snapshot.positionMs
+            val cue = activeCaptionCues.firstOrNull { pos in it.startMs..it.endMs }
+            if (cue != null) {
+                captionOverlay.text = cue.text
+                captionOverlay.visibility = View.VISIBLE
+            } else {
+                captionOverlay.visibility = View.GONE
+            }
+        } else {
+            captionOverlay.visibility = View.GONE
+        }
+
         updatePills(snapshot)
 
         if (item != null) {
             updateFavoriteButtons(item.videoId)
-            if (item.videoId != lastRydVideoId) {
-                lastRydVideoId = item.videoId
+            if (item.videoId != lastMetaVideoId) {
+                lastMetaVideoId = item.videoId
+                isVerticalVideo = item.isShort
                 isChannelSubscribed = false
                 updateSubscribeButton()
+                cachedCaptionTracks = emptyList()
+                activeCaptionCues = emptyList()
+                captionsEnabled = false
+                btnCaptions.setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
                 if (activeInfoPanel.isNotEmpty()) {
                     activeInfoPanel = ""
                     infoPanelCard.visibility = View.GONE
-                    updateInfoTabColors()
                 }
-                votesView.visibility = View.GONE
-                if (prefs.returnDislikeEnabled) {
+
+                // Bind channel avatar immediately if present, otherwise fetch from /next owner info
+                val cIdx = kotlin.math.abs(cleanAuthor.hashCode()) % avatarColors.size
+                bindCircularAvatar(channelAvatarImg, channelAvatarFallback, item.channelAvatarUrl, cleanAuthor, avatarColors[cIdx])
+                if (item.channelAvatarUrl.isBlank()) {
+                    val vid = item.videoId
                     ioExecutor.execute {
-                        val votes = DislikeClient.fetchVotes(item.videoId)
+                        val (avUrl, _) = InnerTubeClient.fetchVideoOwnerInfo(prefs, vid)
+                        if (avUrl.isNotBlank()) {
+                            mainHandler.post {
+                                if (NativeMediaPlayerEngine.snapshot.item?.videoId == vid) {
+                                    bindCircularAvatar(channelAvatarImg, channelAvatarFallback, avUrl, cleanAuthor, avatarColors[cIdx])
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Return YouTube Dislike likes & dislikes counts
+                musicLikeCount.text = "Beğen"
+                musicDislikeCount.text = ""
+                videoLikeCount.text = ""
+                videoDislikeCount.text = ""
+                if (prefs.returnDislikeEnabled) {
+                    val vid = item.videoId
+                    ioExecutor.execute {
+                        val votes = DislikeClient.fetchVotes(vid)
                         mainHandler.post {
-                            if (votes != null && NativeMediaPlayerEngine.snapshot.item?.videoId == item.videoId) {
-                                votesView.text = if (votes.likes.isNotBlank()) "👍 ${votes.likes} • 👎 ${votes.dislikes}" else "👎 ${votes.dislikes}"
-                                votesView.visibility = View.VISIBLE
+                            if (votes != null && NativeMediaPlayerEngine.snapshot.item?.videoId == vid) {
+                                musicLikeCount.text = votes.likes.ifBlank { "Beğen" }
+                                musicDislikeCount.text = votes.dislikes
+                                videoLikeCount.text = votes.likes
+                                videoDislikeCount.text = votes.dislikes
                             }
                         }
                     }
@@ -1184,15 +1351,311 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         }
     }
 
+    /**
+     * Renders Up Next Queue:
+     * - In Music mode: sleek 48dp square song rows matching Screenshot 1!
+     * - In Video mode: full-bleed 16:9 video feed cards with real circular channel logos matching Screenshot 3!
+     */
+    override fun onQueueUpdated(queue: List<MediaItem>, currentIndex: Int) {
+        queueContainer.removeAllViews()
+        val isSong = NativeMediaPlayerEngine.snapshot.isAudioOnly
+
+        if (isSong) {
+            queue.forEachIndexed { idx, item ->
+                val isCurrent = idx == currentIndex
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(16), dp(8), dp(14), dp(8))
+                    background = UiDrawables.clickableCard(
+                        if (isCurrent) Color.parseColor("#1FFFFFFF") else Color.TRANSPARENT,
+                        Color.TRANSPARENT, palette.ripple, dpF(8f), 0
+                    )
+                    setOnClickListener { NativeMediaPlayerEngine.playQueueIndex(idx) }
+                }
+                val thumb = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setBackgroundColor(Color.parseColor("#1E1E24"))
+                    layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(12) }
+                }
+                roundCorners(thumb, 6f)
+                ImageLoader.loadInto(thumb, item.thumbnailUrl)
+                row.addView(thumb)
+
+                val col = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                col.addView(TextView(this).apply {
+                    text = item.title
+                    textSize = 14.5f
+                    typeface = Typeface.create("sans-serif-medium", if (isCurrent) Typeface.BOLD else Typeface.NORMAL)
+                    setTextColor(Color.WHITE)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                col.addView(TextView(this).apply {
+                    text = listOf(item.author, item.durationText).filter { it.isNotBlank() }.joinToString(" • ")
+                    textSize = 12.5f
+                    setTextColor(Color.parseColor("#A1A1AA"))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(2), 0, 0)
+                })
+                row.addView(col)
+                queueContainer.addView(row)
+            }
+        } else {
+            // Full-bleed 16:9 YouTube Up Next Cards with REAL Circular Channel Logos (Screenshot 3!)
+            val thumbH = (resources.displayMetrics.widthPixels * 9f / 16f).toInt().coerceIn(dp(190), dp(255))
+            queue.forEachIndexed { idx, item ->
+                if (idx == currentIndex) return@forEachIndexed
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(0, dp(4), 0, dp(16))
+                    setOnClickListener { NativeMediaPlayerEngine.playQueueIndex(idx) }
+                }
+                val thumbBox = FrameLayout(this).apply {
+                    setBackgroundColor(Color.parseColor("#18181D"))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, thumbH)
+                }
+                val thumb = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                }
+                ImageLoader.loadInto(thumb, item.thumbnailUrl)
+                thumbBox.addView(thumb)
+                if (item.durationText.isNotBlank()) {
+                    thumbBox.addView(TextView(this).apply {
+                        text = item.durationText
+                        textSize = 11.5f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                        setTextColor(Color.WHITE)
+                        setPadding(dp(6), dp(2), dp(6), dp(2))
+                        background = UiDrawables.card(Color.parseColor("#CC000000"), Color.TRANSPARENT, dpF(4f), 0)
+                        layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
+                            setMargins(0, 0, dp(8), dp(8))
+                        }
+                    })
+                }
+                card.addView(thumbBox)
+
+                val info = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.TOP
+                    setPadding(dp(12), dp(10), dp(12), 0)
+                }
+                val (avBox, avImg, avFb) = createCircularAvatar(34)
+                (avBox.layoutParams as LinearLayout.LayoutParams).apply { marginEnd = dp(10); topMargin = dp(2) }
+                val cIdx = kotlin.math.abs(item.author.hashCode()) % avatarColors.size
+                bindCircularAvatar(avImg, avFb, item.channelAvatarUrl, item.author, avatarColors[cIdx])
+                info.addView(avBox)
+
+                val col = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                col.addView(TextView(this).apply {
+                    text = item.title
+                    textSize = 14.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                col.addView(TextView(this).apply {
+                    text = listOf(item.author, item.subtitle).filter { it.isNotBlank() }.joinToString(" • ")
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#A1A1AA"))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(2), 0, 0)
+                })
+                info.addView(col)
+                card.addView(info)
+                queueContainer.addView(card)
+            }
+        }
+    }
+
+    // ---- Actions & Pickers ----
+
+    private fun createSeekListener(): SeekBar.OnSeekBarChangeListener {
+        return object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    val dur = NativeMediaPlayerEngine.snapshot.durationMs
+                    val target = (dur * progress) / 1000L
+                    videoTimeLabel.text = "${formatMs(target)} / ${formatMs(dur)}"
+                    musicElapsedLabel.text = formatMs(target)
+                    musicDurationLabel.text = formatMs(dur)
+                }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) { isSeeking = true }
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                isSeeking = false
+                val dur = NativeMediaPlayerEngine.snapshot.durationMs
+                NativeMediaPlayerEngine.seekTo((dur * (sb?.progress ?: 0)) / 1000L)
+                scheduleOverlayAutoHide()
+            }
+        }
+    }
+
+    private fun toggleFavoriteCurrent() {
+        val snap = NativeMediaPlayerEngine.snapshot
+        val item = snap.item ?: return
+        val added = prefs.toggleFavorite(item)
+        updateFavoriteButtons(item.videoId)
+        if (prefs.getAccountProfile().signedIn) {
+            ioExecutor.execute { InnerTubeClient.setVideoLike(prefs, item.videoId, added, item.isMusic || snap.isAudioOnly) }
+        }
+        Toast.makeText(this, if (added) R.string.toast_fav_added else R.string.toast_fav_removed, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleSubscribeChannel() {
+        val chId = NativeMediaPlayerEngine.resolvedStreams?.channelId.orEmpty()
+        if (!prefs.getAccountProfile().signedIn) {
+            Toast.makeText(this, R.string.toast_signin_required, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (chId.isBlank()) return
+        val nextSub = !isChannelSubscribed
+        isChannelSubscribed = nextSub
+        updateSubscribeButton()
+        ioExecutor.execute {
+            val ok = InnerTubeClient.setChannelSubscription(prefs, chId, nextSub)
+            mainHandler.post {
+                if (!ok) {
+                    isChannelSubscribed = !nextSub
+                    updateSubscribeButton()
+                } else {
+                    showToastPill(getString(if (nextSub) R.string.action_subscribed else R.string.action_subscribe))
+                }
+            }
+        }
+    }
+
+    private fun updateSubscribeButton() {
+        if (!::subscribeBtn.isInitialized) return
+        subscribeBtn.text = getString(if (isChannelSubscribed) R.string.action_subscribed else R.string.action_subscribe)
+        if (isChannelSubscribed) {
+            subscribeBtn.setTextColor(Color.WHITE)
+            subscribeBtn.background = UiDrawables.clickableCard(Color.parseColor("#26FFFFFF"), Color.TRANSPARENT, palette.ripple, dpF(18f), 0)
+        } else {
+            subscribeBtn.setTextColor(Color.BLACK)
+            subscribeBtn.background = UiDrawables.clickableCard(Color.WHITE, Color.TRANSPARENT, palette.ripple, dpF(18f), 0)
+        }
+    }
+
+    private fun saveCurrentToWatchLater() {
+        val item = NativeMediaPlayerEngine.snapshot.item ?: return
+        if (!prefs.getAccountProfile().signedIn) {
+            Toast.makeText(this, R.string.toast_signin_required, Toast.LENGTH_SHORT).show()
+            return
+        }
+        ioExecutor.execute {
+            val ok = InnerTubeClient.addToWatchLater(prefs, item.videoId)
+            mainHandler.post {
+                Toast.makeText(this, if (ok) R.string.toast_added_watch_later else R.string.empty_feed, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun shareCurrentItem() {
+        val item = NativeMediaPlayerEngine.snapshot.item ?: return
+        val prefix = if (item.isMusic) "https://music.youtube.com/watch?v=" else "https://youtu.be/"
+        try {
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "$prefix${item.videoId}"), getString(R.string.quick_share_url)))
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun showMusicMoreMenu() {
+        val options = arrayOf(
+            "${getString(R.string.quality_label)}: ${NativeMediaPlayerEngine.snapshot.activeQuality}",
+            "${getString(R.string.quick_speed)}: ${NativeMediaPlayerEngine.snapshot.playbackSpeed}x",
+            "${getString(R.string.pref_equalizer)}: ${prefs.eqPreset.uppercase(Locale.US)}",
+            getString(R.string.quick_sleep_timer),
+            getString(R.string.action_watch_later),
+            getString(R.string.action_add_to_playlist),
+            getString(R.string.quick_share_url)
+        )
+        AlertDialog.Builder(this)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> showQualityPicker()
+                    1 -> showSpeedPicker()
+                    2 -> showEqPicker()
+                    3 -> showSleepPicker()
+                    4 -> saveCurrentToWatchLater()
+                    5 -> NativeMediaPlayerEngine.snapshot.item?.let { showAddToPlaylistDialog(it) }
+                    6 -> shareCurrentItem()
+                }
+            }
+            .show()
+    }
+
+    private fun showCaptionsPicker() {
+        val item = NativeMediaPlayerEngine.snapshot.item ?: return
+        if (cachedCaptionTracks.isNotEmpty()) {
+            presentCaptionsDialog(cachedCaptionTracks)
+            return
+        }
+        Toast.makeText(this, R.string.loading_text, Toast.LENGTH_SHORT).show()
+        val vid = item.videoId
+        ioExecutor.execute {
+            val tracks = InnerTubeClient.fetchCaptionTracks(vid)
+            mainHandler.post {
+                if (NativeMediaPlayerEngine.snapshot.item?.videoId != vid) return@post
+                cachedCaptionTracks = tracks
+                if (tracks.isEmpty()) {
+                    Toast.makeText(this, R.string.captions_none, Toast.LENGTH_SHORT).show()
+                } else {
+                    presentCaptionsDialog(tracks)
+                }
+            }
+        }
+    }
+
+    private fun presentCaptionsDialog(tracks: List<CaptionTrack>) {
+        val labels = ArrayList<String>()
+        labels.add(getString(R.string.captions_off))
+        tracks.forEach { labels.add("${it.label} (${it.languageCode})") }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.captions_label)
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which == 0) {
+                    captionsEnabled = false
+                    activeCaptionCues = emptyList()
+                    captionOverlay.visibility = View.GONE
+                    btnCaptions.setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+                } else {
+                    val track = tracks[which - 1]
+                    Toast.makeText(this, R.string.loading_text, Toast.LENGTH_SHORT).show()
+                    ioExecutor.execute {
+                        val cues = InnerTubeClient.fetchCaptionCues(track.baseUrl)
+                        mainHandler.post {
+                            activeCaptionCues = cues
+                            captionsEnabled = cues.isNotEmpty()
+                            btnCaptions.setColorFilter(
+                                if (captionsEnabled) palette.accentYoutube else Color.WHITE,
+                                PorterDuff.Mode.SRC_IN
+                            )
+                            showToastPill("CC: ${track.label}")
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
     private fun toggleInfoPanel(panel: String) {
         if (activeInfoPanel == panel) {
             activeInfoPanel = ""
             infoPanelCard.visibility = View.GONE
-            updateInfoTabColors()
             return
         }
         activeInfoPanel = panel
-        updateInfoTabColors()
         infoPanelCard.removeAllViews()
         infoPanelCard.visibility = View.VISIBLE
 
@@ -1203,7 +1666,7 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
                 infoPanelCard.addView(TextView(this).apply {
                     text = desc.ifBlank { getString(R.string.empty_feed) }
                     textSize = 13.5f
-                    setTextColor(palette.textPrimary)
+                    setTextColor(Color.WHITE)
                     setTextIsSelectable(true)
                 })
             }
@@ -1250,9 +1713,9 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
         infoPanelCard.removeAllViews()
         infoPanelCard.addView(TextView(this).apply {
             this.text = text.ifBlank { getString(R.string.lyrics_unavailable) }
-            textSize = 14.5f
-            setLineSpacing(dpF(4f), 1.0f)
-            setTextColor(if (text.isBlank()) palette.textSecondary else palette.textPrimary)
+            textSize = 15f
+            setLineSpacing(dpF(5f), 1.0f)
+            setTextColor(if (text.isBlank()) Color.parseColor("#A1A1AA") else Color.WHITE)
             setTextIsSelectable(true)
         })
     }
@@ -1269,125 +1732,26 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
                 setPadding(0, dp(6), 0, dp(10))
             }
             val meta = listOf(c.author, c.publishedTime, if (c.likes.isNotBlank()) "👍 ${c.likes}" else "")
-                .filter { it.isNotBlank() }
-                .joinToString(" • ")
+                .filter { it.isNotBlank() }.joinToString(" • ")
             box.addView(TextView(this).apply {
-                text = meta
-                textSize = 12f
+                text = meta; textSize = 12f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setTextColor(palette.textSecondary)
+                setTextColor(Color.parseColor("#A1A1AA"))
             })
             box.addView(TextView(this).apply {
-                text = c.text
-                textSize = 13.5f
-                setTextColor(palette.textPrimary)
+                text = c.text; textSize = 13.5f; setTextColor(Color.WHITE)
                 setPadding(0, dp(3), 0, 0)
             })
             infoPanelCard.addView(box)
             infoPanelCard.addView(View(this).apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
-                setBackgroundColor(palette.border)
+                setBackgroundColor(Color.parseColor("#22FFFFFF"))
             })
         }
     }
 
     private fun makePanelHint(msg: String): TextView = TextView(this).apply {
-        text = msg
-        textSize = 13.5f
-        setTextColor(palette.textSecondary)
-    }
-
-    private fun updateInfoTabColors() {
-        lyricsTogglePill.setTextColor(if (activeInfoPanel == "lyrics") palette.accentMusic else palette.textPrimary)
-        descTogglePill.setTextColor(if (activeInfoPanel == "desc") palette.accentShield else palette.textPrimary)
-        commentsTogglePill.setTextColor(if (activeInfoPanel == "comments") palette.accentYoutube else palette.textPrimary)
-    }
-
-    private fun showEqPicker() {
-        val codes = arrayOf(
-            AudioFxController.PRESET_FLAT,
-            AudioFxController.PRESET_BASS,
-            AudioFxController.PRESET_POP,
-            AudioFxController.PRESET_ROCK,
-            AudioFxController.PRESET_VOCAL,
-            AudioFxController.PRESET_NIGHT
-        )
-        val labels = arrayOf(
-            getString(R.string.eq_flat),
-            getString(R.string.eq_bass),
-            getString(R.string.eq_pop),
-            getString(R.string.eq_rock),
-            getString(R.string.eq_vocal),
-            getString(R.string.eq_night)
-        )
-        val idx = codes.indexOf(prefs.eqPreset).coerceAtLeast(0)
-        AlertDialog.Builder(this)
-            .setTitle(R.string.pref_equalizer)
-            .setSingleChoiceItems(labels, idx) { dlg, which ->
-                NativeMediaPlayerEngine.setEqPreset(codes[which])
-                updatePills(NativeMediaPlayerEngine.snapshot)
-                showToastPill("EQ: ${labels[which]}")
-                dlg.dismiss()
-            }
-            .setNegativeButton(R.string.action_cancel, null)
-            .show()
-    }
-
-    override fun onQueueUpdated(queue: List<MediaItem>, currentIndex: Int) {
-        queueContainer.removeAllViews()
-        queue.forEachIndexed { idx, item ->
-            val isCurrent = idx == currentIndex
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(4)
-                }
-                background = UiDrawables.clickableCard(
-                    bgColor = if (isCurrent) palette.surfaceElevated else Color.TRANSPARENT,
-                    borderColor = if (isCurrent) palette.accentYoutube else Color.TRANSPARENT,
-                    rippleColor = palette.ripple,
-                    radiusPx = dpF(10f),
-                    strokePx = if (isCurrent) dp(1) else 0
-                )
-                setOnClickListener { NativeMediaPlayerEngine.playQueueIndex(idx) }
-            }
-            val thumb = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                setBackgroundColor(palette.surface)
-                layoutParams = LinearLayout.LayoutParams(
-                    if (item.isMusic) dp(50) else dp(88),
-                    if (item.isMusic) dp(50) else dp(50)
-                ).apply { marginEnd = dp(10) }
-            }
-            roundCorners(thumb, 6f)
-            ImageLoader.loadInto(thumb, item.thumbnailUrl)
-            row.addView(thumb)
-
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            col.addView(TextView(this).apply {
-                text = item.title
-                textSize = 13.5f
-                typeface = Typeface.create("sans-serif-medium", if (isCurrent) Typeface.BOLD else Typeface.NORMAL)
-                setTextColor(if (isCurrent) palette.accentYoutube else palette.textPrimary)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-            col.addView(TextView(this).apply {
-                text = listOf(item.author, item.durationText).filter { it.isNotBlank() }.joinToString(" • ")
-                textSize = 12f
-                setTextColor(palette.textSecondary)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, dp(2), 0, 0)
-            })
-            row.addView(col)
-            queueContainer.addView(row)
-        }
+        text = msg; textSize = 13.5f; setTextColor(Color.parseColor("#A1A1AA"))
     }
 
     override fun onSponsorSkipped(category: String, savedSeconds: Int) {
@@ -1407,34 +1771,40 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
 
     private fun updateFavoriteButtons(videoId: String) {
         val fav = prefs.isFavorite(videoId)
-        val icon = if (fav) R.drawable.ic_favorite else R.drawable.ic_favorite_border
-        val tint = if (fav) palette.accentYoutube else palette.textPrimary
-        videoFavBtn.setImageResource(icon)
-        videoFavBtn.setColorFilter(tint, PorterDuff.Mode.SRC_IN)
-        musicFavBtn.setImageResource(icon)
-        musicFavBtn.setColorFilter(tint, PorterDuff.Mode.SRC_IN)
+        val tint = if (fav) palette.accentYoutube else Color.WHITE
+        videoLikeIcon.setColorFilter(tint, PorterDuff.Mode.SRC_IN)
+        musicLikeIcon.setColorFilter(tint, PorterDuff.Mode.SRC_IN)
     }
 
     private fun updatePills(snap: PlayerSnapshot) {
-        speedPill.text = if (snap.playbackSpeed == snap.playbackSpeed.toInt().toFloat()) "${snap.playbackSpeed.toInt()}.0x" else "${snap.playbackSpeed}x"
+        videoSpeedPill.text = if (snap.playbackSpeed == snap.playbackSpeed.toInt().toFloat()) "${snap.playbackSpeed.toInt()}.0x" else "${snap.playbackSpeed}x"
         val eqActive = prefs.eqPreset != AudioFxController.PRESET_FLAT
-        eqPill.text = if (eqActive) "EQ • ${prefs.eqPreset.uppercase(Locale.US)}" else "EQ"
-        eqPill.setTextColor(if (eqActive) palette.accentMusic else palette.textPrimary)
-        loopPill.setTextColor(if (snap.isLooping) palette.accentShield else palette.textPrimary)
-        musicLoopBtn.setColorFilter(if (snap.isLooping) palette.accentShield else palette.textSecondary, PorterDuff.Mode.SRC_IN)
-        val rem = NativeMediaPlayerEngine.getSleepTimerRemainingMinutes()
-        sleepPill.text = when {
-            rem == -1 -> getString(R.string.sleep_end_of_track)
-            rem > 0 -> "${rem}m"
-            else -> getString(R.string.quick_sleep_timer)
-        }
-        sleepPill.setTextColor(if (rem != 0) palette.accentMusic else palette.textPrimary)
-        musicSleepBadge.text = when {
-            rem == -1 -> "1x"
-            rem > 0 -> "${rem}m"
-            else -> "⏱"
-        }
-        musicSleepBadge.setTextColor(if (rem != 0) palette.accentMusic else palette.textSecondary)
+        videoEqPill.text = if (eqActive) "EQ • ${prefs.eqPreset.uppercase(Locale.US)}" else "EQ"
+        videoEqPill.setTextColor(if (eqActive) palette.accentMusic else Color.WHITE)
+        musicLoopBtn.setColorFilter(if (snap.isLooping) palette.accentShield else Color.WHITE, PorterDuff.Mode.SRC_IN)
+        musicShuffleBtn.setColorFilter(if (snap.isShuffled) palette.accentShield else Color.WHITE, PorterDuff.Mode.SRC_IN)
+    }
+
+    private fun showEqPicker() {
+        val codes = arrayOf(
+            AudioFxController.PRESET_FLAT, AudioFxController.PRESET_BASS, AudioFxController.PRESET_POP,
+            AudioFxController.PRESET_ROCK, AudioFxController.PRESET_VOCAL, AudioFxController.PRESET_NIGHT
+        )
+        val labels = arrayOf(
+            getString(R.string.eq_flat), getString(R.string.eq_bass), getString(R.string.eq_pop),
+            getString(R.string.eq_rock), getString(R.string.eq_vocal), getString(R.string.eq_night)
+        )
+        val idx = codes.indexOf(prefs.eqPreset).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.pref_equalizer)
+            .setSingleChoiceItems(labels, idx) { dlg, which ->
+                NativeMediaPlayerEngine.setEqPreset(codes[which])
+                updatePills(NativeMediaPlayerEngine.snapshot)
+                showToastPill("EQ: ${labels[which]}")
+                dlg.dismiss()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
     }
 
     private fun showQualityPicker() {
@@ -1447,8 +1817,7 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
             val seen = HashSet<String>()
             for (f in streams.videoFormats) {
                 if (seen.add(f.qualityLabel)) {
-                    labels.add(f.qualityLabel)
-                    keys.add(f.qualityLabel)
+                    labels.add(f.qualityLabel); keys.add(f.qualityLabel)
                 }
             }
         }
@@ -1541,7 +1910,8 @@ class PlayerActivity : BaseActivity(), SurfaceHolder.Callback, NativeMediaPlayer
                 pipAction(if (playing) R.drawable.ic_pause else R.drawable.ic_play, getString(if (playing) R.string.cd_pause else R.string.cd_play), ACTION_PIP_TOGGLE, 302),
                 pipAction(R.drawable.ic_next, getString(R.string.cd_next), ACTION_PIP_NEXT, 303)
             )
-            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).setActions(actions).build())
+            val aspect = if (isVerticalVideo) Rational(9, 16) else Rational(16, 9)
+            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(aspect).setActions(actions).build())
         } catch (_: Throwable) {
         }
     }

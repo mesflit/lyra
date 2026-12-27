@@ -1,6 +1,8 @@
 package com.mesflit.lyra.data
 
 import com.mesflit.lyra.auth.GoogleAuthManager
+import com.mesflit.lyra.model.CaptionCue
+import com.mesflit.lyra.model.CaptionTrack
 import com.mesflit.lyra.model.CommentItem
 import com.mesflit.lyra.model.FeedChip
 import com.mesflit.lyra.model.FeedShelf
@@ -505,6 +507,119 @@ object InnerTubeClient {
         }
     }
 
+    /**
+     * Fetches the channel's real circular avatar URL and subscriber count text from /next.
+     */
+    fun fetchVideoOwnerInfo(prefs: PrefsStore, videoId: String): Pair<String, String> {
+        if (videoId.length < 8) return "" to ""
+        return try {
+            val body = JSONObject().apply {
+                put("context", webContext(prefs))
+                put("videoId", videoId)
+            }.toString()
+            val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/next?prettyPrint=false", body, ytHeaders(prefs), timeoutMs = 5000)
+            if (resp.code !in 200..299) return "" to ""
+            var avatar = ""
+            var subCount = ""
+            fun walk(node: Any?, depth: Int) {
+                if (avatar.isNotBlank() || node == null || depth > 22) return
+                when (node) {
+                    is JSONObject -> {
+                        if (node.has("videoOwnerRenderer")) {
+                            val o = node.optJSONObject("videoOwnerRenderer") ?: return
+                            avatar = pickThumb(o.optJSONObject("thumbnail")?.optJSONArray("thumbnails"))
+                            subCount = readText(o.optJSONObject("subscriberCountText"))
+                            return
+                        }
+                        val keys = node.keys()
+                        while (keys.hasNext()) walk(node.opt(keys.next()), depth + 1)
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) walk(node.opt(i), depth + 1)
+                    }
+                }
+            }
+            walk(JSONObject(resp.body), 0)
+            avatar to subCount
+        } catch (_: Throwable) {
+            "" to ""
+        }
+    }
+
+    fun fetchCaptionTracks(videoId: String): List<CaptionTrack> {
+        if (videoId.length < 8) return emptyList()
+        return try {
+            val locale = Locale.getDefault()
+            val body = JSONObject().apply {
+                put("context", JSONObject().apply {
+                    put("client", JSONObject().apply {
+                        put("clientName", "VISIONOS")
+                        put("clientVersion", "1.02")
+                        put("hl", locale.language.ifBlank { "en" })
+                        put("gl", locale.country.ifBlank { "US" })
+                    })
+                })
+                put("videoId", videoId)
+            }.toString()
+            val headers = mapOf(
+                "Origin" to YT_ORIGIN,
+                "Referer" to "$YT_ORIGIN/",
+                "User-Agent" to "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 Version/26.0 Safari/605.1.15",
+                "X-YouTube-Client-Name" to "101",
+                "X-YouTube-Client-Version" to "1.02"
+            )
+            val resp = HttpClient.postJson("$YT_ORIGIN/youtubei/v1/player?prettyPrint=false", body, headers, timeoutMs = 6000)
+            if (resp.code !in 200..299) return emptyList()
+            val tracks = JSONObject(resp.body)
+                .optJSONObject("captions")
+                ?.optJSONObject("playerCaptionsTracklistRenderer")
+                ?.optJSONArray("captionTracks") ?: return emptyList()
+            val out = ArrayList<CaptionTrack>(tracks.length())
+            val seen = HashSet<String>()
+            for (i in 0 until tracks.length()) {
+                val t = tracks.optJSONObject(i) ?: continue
+                val baseUrl = t.optString("baseUrl")
+                val lang = t.optString("languageCode")
+                val name = readText(t.optJSONObject("name")).ifBlank { lang.uppercase(Locale.US) }
+                if (baseUrl.startsWith("http") && seen.add("$lang|$name")) {
+                    out.add(CaptionTrack(label = name, languageCode = lang, baseUrl = baseUrl))
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun fetchCaptionCues(baseUrl: String): List<CaptionCue> {
+        if (!baseUrl.startsWith("http")) return emptyList()
+        return try {
+            val url = if (baseUrl.contains("fmt=")) baseUrl else "$baseUrl&fmt=json3"
+            val resp = HttpClient.get(url, mapOf("User-Agent" to USER_AGENT), timeoutMs = 6000)
+            if (resp.code != 200) return emptyList()
+            val events = JSONObject(resp.body).optJSONArray("events") ?: return emptyList()
+            val out = ArrayList<CaptionCue>(events.length())
+            for (i in 0 until events.length()) {
+                val ev = events.optJSONObject(i) ?: continue
+                val segs = ev.optJSONArray("segs") ?: continue
+                val start = ev.optLong("tStartMs", -1L)
+                val dur = ev.optLong("dDurationMs", 2500L).coerceAtLeast(300L)
+                if (start < 0L) continue
+                val sb = StringBuilder()
+                for (j in 0 until segs.length()) {
+                    sb.append(segs.optJSONObject(j)?.optString("utf8").orEmpty())
+                }
+                val clean = sb.toString().replace("\n", " ").replace(Regex("\\s+"), " ").trim()
+                if (clean.isNotBlank()) {
+                    out.add(CaptionCue(startMs = start, endMs = start + dur, text = clean))
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     // -------------------- Search & Suggestions & Up Next --------------------
 
     fun searchYouTube(prefs: PrefsStore, query: String): List<MediaItem> {
@@ -841,6 +956,23 @@ object InnerTubeClient {
         val subtitle = listOf(views, published).filter { it.isNotBlank() }.joinToString(" • ")
         val thumb = pickThumb(v.optJSONObject("thumbnail")?.optJSONArray("thumbnails"))
             .ifBlank { "https://i.ytimg.com/vi/$vid/hqdefault.jpg" }
+        val channelAvatar = pickThumb(
+            v.optJSONObject("channelThumbnailSupportedRenderers")
+                ?.optJSONObject("channelThumbnailWithLinkRenderer")
+                ?.optJSONObject("thumbnail")
+                ?.optJSONArray("thumbnails")
+        ).ifBlank {
+            pickThumb(
+                v.optJSONObject("avatar")
+                    ?.optJSONObject("decoratedAvatarViewModel")
+                    ?.optJSONObject("avatar")
+                    ?.optJSONObject("avatarViewModel")
+                    ?.optJSONObject("image")
+                    ?.optJSONArray("sources")
+            )
+        }.ifBlank {
+            pickThumb(v.optJSONObject("channelThumbnail")?.optJSONArray("thumbnails"))
+        }
         val isShort = duration.equals("SHORTS", ignoreCase = true) ||
             v.optJSONObject("navigationEndpoint")?.has("reelWatchEndpoint") == true
         return MediaItem(
@@ -850,6 +982,7 @@ object InnerTubeClient {
             subtitle = subtitle,
             durationText = duration,
             thumbnailUrl = thumb,
+            channelAvatarUrl = channelAvatar,
             isMusic = false,
             isShort = isShort
         )
@@ -906,6 +1039,15 @@ object InnerTubeClient {
             ?.optJSONArray("sources")
         val thumb = pickThumb(sources).ifBlank { "https://i.ytimg.com/vi/$vid/hqdefault.jpg" }
 
+        val channelAvatar = pickThumb(
+            meta.optJSONObject("image")
+                ?.optJSONObject("decoratedAvatarViewModel")
+                ?.optJSONObject("avatar")
+                ?.optJSONObject("avatarViewModel")
+                ?.optJSONObject("image")
+                ?.optJSONArray("sources")
+        )
+
         return MediaItem(
             videoId = vid,
             title = title,
@@ -913,6 +1055,7 @@ object InnerTubeClient {
             subtitle = subtitle,
             durationText = duration,
             thumbnailUrl = thumb,
+            channelAvatarUrl = channelAvatar,
             isMusic = false,
             isShort = false
         )

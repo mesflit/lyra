@@ -117,6 +117,47 @@ abstract class BaseActivity : Activity() {
         seekBar.progressBackgroundTintList = track
     }
 
+    protected fun createCircularAvatar(sizeDp: Int): Triple<android.widget.FrameLayout, ImageView, TextView> {
+        val sizePx = dp(sizeDp)
+        val container = android.widget.FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
+        }
+        roundCorners(container, sizeDp / 2f)
+        val fallback = TextView(this).apply {
+            textSize = (sizeDp * 0.42f).coerceIn(11f, 16f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            layoutParams = android.widget.FrameLayout.LayoutParams(sizePx, sizePx)
+        }
+        val img = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = android.widget.FrameLayout.LayoutParams(sizePx, sizePx)
+        }
+        container.addView(fallback)
+        container.addView(img)
+        return Triple(container, img, fallback)
+    }
+
+    protected fun bindCircularAvatar(
+        img: ImageView,
+        fallback: TextView,
+        avatarUrl: String,
+        authorName: String,
+        fallbackBgColor: Int
+    ) {
+        fallback.text = authorName.trim().removePrefix("@").firstOrNull()?.uppercaseChar()?.toString() ?: "Y"
+        fallback.setBackgroundColor(fallbackBgColor)
+        if (avatarUrl.isNotBlank()) {
+            img.visibility = View.VISIBLE
+            com.mesflit.lyra.data.ImageLoader.loadInto(img, avatarUrl)
+        } else {
+            img.tag = null
+            img.setImageDrawable(null)
+            img.visibility = View.GONE
+        }
+    }
+
     protected fun makeIconButton(
         iconRes: Int,
         contentDesc: String,

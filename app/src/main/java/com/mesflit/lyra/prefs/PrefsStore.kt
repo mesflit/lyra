@@ -390,6 +390,7 @@ class PrefsStore(context: Context) {
                 put("s", it.subtitle)
                 put("d", it.durationText)
                 put("th", it.thumbnailUrl)
+                put("av", it.channelAvatarUrl)
                 put("m", it.isMusic)
             })
         }
@@ -412,6 +413,7 @@ class PrefsStore(context: Context) {
                         subtitle = o.optString("s"),
                         durationText = o.optString("d"),
                         thumbnailUrl = o.optString("th", "https://i.ytimg.com/vi/$id/hqdefault.jpg"),
+                        channelAvatarUrl = o.optString("av", ""),
                         isMusic = o.optBoolean("m", false)
                     )
                 )

@@ -395,6 +395,20 @@ object NativeMediaPlayerEngine {
         }
     }
 
+    fun toggleShuffle() {
+        val next = !snapshot.isShuffled
+        if (next) {
+            synchronized(queue) {
+                if (queueIndex in queue.indices && queue.size > queueIndex + 2) {
+                    val tail = queue.subList(queueIndex + 1, queue.size)
+                    tail.shuffle()
+                }
+            }
+            notifyQueueListeners()
+        }
+        updateSnapshot(snapshot.copy(isShuffled = next), notifyService = false)
+    }
+
     private fun resolvePlaybackUrl(format: com.mesflit.lyra.model.StreamFormat): String {
         val m3u8 = format.hlsVariantM3u8
         if (!m3u8.isNullOrBlank()) {
@@ -791,8 +805,18 @@ object NativeMediaPlayerEngine {
                 if (!audioOnly && latestHolder != null && latestHolder.surface?.isValid == true) {
                     try {
                         preparedMp.setDisplay(latestHolder)
+                        preparedMp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                         preparedMp.setScreenOnWhilePlaying(true)
                     } catch (_: Throwable) {
+                    }
+                }
+                val pw = preparedMp.videoWidth
+                val ph = preparedMp.videoHeight
+                if (pw > 0 && ph > 0) {
+                    videoWidth = pw
+                    videoHeight = ph
+                    mainHandler.post {
+                        listeners.forEach { it.onVideoSizeChanged(pw, ph) }
                     }
                 }
                 preparedMp.isLooping = p?.loopPlaybackEnabled ?: false
