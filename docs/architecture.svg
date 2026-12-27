@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 420" width="1100" height="420">
+  <rect width="1100" height="420" rx="18" fill="#080B12" stroke="#1E2433" stroke-width="2"/>
+  <text x="550" y="42" text-anchor="middle" font-family="system-ui, sans-serif" font-size="20" font-weight="700" fill="#F5F7FA">Lyra Zero-Dependency Architecture (Pure Kotlin + Android Platform SDK)</text>
+
+  <!-- UI Host -->
+  <rect x="40" y="76" width="290" height="296" rx="14" fill="#111622" stroke="#FF2D55" stroke-width="1.5"/>
+  <text x="185" y="108" text-anchor="middle" font-family="system-ui, sans-serif" font-size="16" font-weight="700" fill="#FF2D55">Dual-Engine UI Host</text>
+  <rect x="62" y="126" width="246" height="52" rx="10" fill="#182032" stroke="#283244"/>
+  <text x="185" y="149" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#F5F7FA">YouTube (m.youtube.com)</text>
+  <text x="185" y="167" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#98A4B8">Clean Mobile Chrome UA + PiP</text>
+
+  <rect x="62" y="192" width="246" height="52" rx="10" fill="#182032" stroke="#283244"/>
+  <text x="185" y="215" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#F5F7FA">YouTube Music (music.youtube.com)</text>
+  <text x="185" y="233" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#98A4B8">Responsive Desktop Engine (Lazy)</text>
+
+  <rect x="62" y="258" width="246" height="92" rx="10" fill="#182032" stroke="#283244"/>
+  <text x="185" y="282" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#F5F7FA">Shared CookieManager Auth</text>
+  <text x="185" y="302" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#98A4B8">Single Google Account Sign-In</text>
+  <text x="185" y="320" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#98A4B8">Essential-only SOCS Consent Cookie</text>
+  <text x="185" y="338" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#34D399">Selective Tracker Cookie Purger</text>
+
+  <!-- 3-Layer Shield -->
+  <rect x="395" y="76" width="310" height="296" rx="14" fill="#111622" stroke="#34D399" stroke-width="1.5"/>
+  <text x="550" y="108" text-anchor="middle" font-family="system-ui, sans-serif" font-size="16" font-weight="700" fill="#34D399">3-Layer Ad &amp; Cookie Shield</text>
+
+  <rect x="417" y="126" width="266" height="68" rx="10" fill="#182032" stroke="#283244"/>
+  <text x="550" y="149" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#F5F7FA">Layer 1: AdBlockEngine</text>
+  <text x="550" y="168" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#98A4B8">shouldInterceptRequest O(1) Filter</text>
+  <text x="550" y="184" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="#98A4B8">Preserves Auth &amp; Watch History</text>
+
+  <rect x="417" y="206" width="266" height="68" rx="10" fill="#182032" stroke="#283244"/>
+  <text x="550" y="229" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#F5F7FA">Layer 2: InnerTube JSON Pruner</text>
+  <text x="550" y="248" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#98A4B8">fetch / JSON.parse adPlacements Strip</text>
+  <text x="550" y="264" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="#98A4B8">+ Active Video Ad Skip Failsafe</text>
+
+  <rect x="417" y="286" width="266" height="64" rx="10" fill="#182032" stroke="#283244"/>
+  <text x="550" y="309" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#F5F7FA">Layer 3: Consent &amp; Cosmetic CSS</text>
+  <text x="550" y="328" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#98A4B8">AMOLED #000, Hide Shorts, Reject Walls</text>
+
+  <!-- Native Premium Services -->
+  <rect x="770" y="76" width="290" height="296" rx="14" fill="#111622" stroke="#A855F7" stroke-width="1.5"/>
+  <text x="915" y="108" text-anchor="middle" font-family="system-ui, sans-serif" font-size="16" font-weight="700" fill="#A855F7">Native Premium Engine</text>
+
+  <rect x="792" y="126" width="246" height="68" rx="10" fill="#182032" stroke="#283244"/>
+  <text x="915" y="149" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#F5F7FA">MediaPlaybackService</text>
+  <text x="915" y="168" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#98A4B8">Foreground Service + MediaSession</text>
+  <text x="915" y="184" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="#98A4B8">AudioFocus, Sleep Timer, Artwork LRU</text>
+
+  <rect x="792" y="206" width="246" height="68" rx="10" fill="#182032" stroke="#283244"/>
+  <text x="915" y="229" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#F5F7FA">SponsorBlockClient</text>
+  <text x="915" y="248" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#98A4B8">SHA-256 4-Char Prefix Privacy API</text>
+  <text x="915" y="264" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" fill="#98A4B8">6 Toggleable Segment Categories</text>
+
+  <rect x="792" y="286" width="246" height="64" rx="10" fill="#182032" stroke="#283244"/>
+  <text x="915" y="309" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#F5F7FA">DislikeClient (RYD)</text>
+  <text x="915" y="328" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" fill="#98A4B8">HttpsURLConnection + In-Memory LRU</text>
+
+  <!-- Connector Arrows -->
+  <line x1="330" y1="224" x2="395" y2="224" stroke="#64748B" stroke-width="2.5"/>
+  <polygon points="395,224 385,218 385,230" fill="#64748B"/>
+  <line x1="705" y1="224" x2="770" y2="224" stroke="#64748B" stroke-width="2.5"/>
+  <polygon points="770,224 760,218 760,230" fill="#64748B"/>
+</svg>

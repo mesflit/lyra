@@ -1,0 +1,11 @@
+name: Feature Request
+description: Suggest a lightweight, zero-dependency improvement for Lyra
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Feature Description
+      description: Describe what you would like to see added or improved.
+    validations:
+      required: true

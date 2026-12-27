@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lyra</string>
+
+    <string name="mode_youtube">YouTube</string>
+    <string name="mode_music">Music</string>
+    <string name="shortcut_youtube_long">Open YouTube</string>
+    <string name="shortcut_music_long">Open YouTube Music</string>
+
+    <string name="notif_channel_name">Background Playback</string>
+    <string name="notif_channel_desc">Media controls for YouTube and YouTube Music background playback</string>
+
+    <string name="cd_back">Back</string>
+    <string name="cd_play">Play</string>
+    <string name="cd_pause">Pause</string>
+    <string name="cd_prev">Previous</string>
+    <string name="cd_next">Next</string>
+    <string name="cd_stop">Stop</string>
+    <string name="cd_audio_only">Audio-only mode</string>
+    <string name="cd_quick_tools">Quick playback controls</string>
+    <string name="cd_settings">Settings</string>
+
+    <string name="state_on">On</string>
+    <string name="state_off">Off</string>
+    <string name="action_close">Close</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_clear">Clear</string>
+
+    <string name="quick_controls_title">Quick Controls</string>
+    <string name="quick_speed">Playback Speed</string>
+    <string name="quick_loop">Loop Playback</string>
+    <string name="quick_sleep_timer">Sleep Timer</string>
+    <string name="quick_pip">Picture-in-Picture</string>
+    <string name="quick_share_url">Share Current Link</string>
+    <string name="quick_reload">Reload Page</string>
+    <string name="sleep_end_of_track">End of track</string>
+    <string name="sleep_minutes_left">%1$d min left</string>
+    <string name="sleep_timer_finished">Sleep timer finished — playback paused</string>
+    <string name="pip_unsupported">Picture-in-Picture requires Android 8.0+</string>
+
+    <string name="shield_summary_line">Ads: %1$d • Trackers: %2$d • Skips: %3$d</string>
+    <string name="toast_audio_only_on">Audio-only mode enabled</string>
+    <string name="toast_audio_only_off">Audio-only mode disabled</string>
+    <string name="toast_sponsor_skipped">%1$s skipped (%2$ds saved)</string>
+
+    <string name="settings_title">Settings</string>
+    <string name="sec_shield_stats">Shield Statistics</string>
+    <string name="stat_ads">Ads</string>
+    <string name="stat_trackers">Trackers</string>
+    <string name="stat_sponsors">Skips</string>
+    <string name="stat_time_saved">Saved</string>
+
+    <string name="sec_ad_cookie">Ad, Cookie &amp; Tracker Shield</string>
+    <string name="pref_ad_block">Ad Blocker</string>
+    <string name="pref_ad_block_desc">3-layer network, InnerTube JSON &amp; video ad blocker</string>
+    <string name="pref_cookie_block">Cookie Consent Blocker</string>
+    <string name="pref_cookie_block_desc">Auto-reject YouTube cookie walls and consent popups</string>
+    <string name="pref_tracker_block">Third-Party Tracker Shield</string>
+    <string name="pref_tracker_block_desc">Block analytics, ad pixels, and tracking telemetry</string>
+
+    <string name="sec_premium">Premium Playback</string>
+    <string name="pref_bg_play">Background &amp; Screen-Off Play</string>
+    <string name="pref_bg_play_desc">Keep audio playing with lock-screen MediaSession controls</string>
+    <string name="pref_pip_auto">Auto Picture-in-Picture</string>
+    <string name="pref_pip_auto_desc">Enter PiP automatically when leaving while video plays</string>
+    <string name="pref_audio_only">Audio-Only Mode</string>
+    <string name="pref_audio_only_desc">Blank video canvas for lower battery usage</string>
+    <string name="pref_auto_landscape">Auto-Landscape Fullscreen</string>
+    <string name="pref_auto_landscape_desc">Rotate to landscape automatically in fullscreen video</string>
+    <string name="pref_music_desktop">Full YouTube Music Layout</string>
+    <string name="pref_music_desktop_desc">Use responsive desktop engine to bypass app-download gate</string>
+    <string name="pref_ryd">Return YouTube Dislike</string>
+    <string name="pref_ryd_desc">Display community dislike counts on videos</string>
+
+    <string name="sec_sponsorblock">SponsorBlock</string>
+    <string name="pref_sb_enable">Enable SponsorBlock</string>
+    <string name="pref_sb_enable_desc">Auto-skip segments via privacy-preserving SHA-256 prefix API</string>
+    <string name="sb_cat_sponsor">Sponsor</string>
+    <string name="sb_cat_selfpromo">Self-Promotion</string>
+    <string name="sb_cat_interaction">Interaction Reminder</string>
+    <string name="sb_cat_intro">Intro / Intermission</string>
+    <string name="sb_cat_outro">Endcards / Credits</string>
+    <string name="sb_cat_music_offtopic">Non-Music Section</string>
+
+    <string name="sec_interface">Interface &amp; Focus</string>
+    <string name="pref_theme">App Theme</string>
+    <string name="theme_amoled">AMOLED Pure Black</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_system">System Default</string>
+    <string name="pref_language">Language</string>
+    <string name="pref_amoled_css">AMOLED Web Override</string>
+    <string name="pref_amoled_css_desc">Force pure #000000 black surfaces on YouTube &amp; Music</string>
+    <string name="pref_hide_shorts">Hide Shorts</string>
+    <string name="pref_hide_shorts_desc">Remove Shorts shelves and navigation tab</string>
+    <string name="pref_redirect_shorts">Open Shorts in Full Player</string>
+    <string name="pref_redirect_shorts_desc">Redirect /shorts/ links to regular watch player with seekbar</string>
+    <string name="pref_hide_comments">Hide Comments</string>
+    <string name="pref_hide_endcards">Hide End-Screen Cards</string>
+
+    <string name="sec_account_privacy">Google Account &amp; Cookies</string>
+    <string name="account_sign_in_google">Sign in with Google</string>
+    <string name="account_switch_or_manage">Google Account / Switch</string>
+    <string name="account_status_signed_in">Signed in</string>
+    <string name="account_status_guest">Guest</string>
+    <string name="pref_purge_trackers">Purge Tracker Cookies</string>
+    <string name="pref_purge_trackers_hint">Keeps login</string>
+    <string name="toast_trackers_purged">Purged %1$d tracker cookies (Google login preserved)</string>
+    <string name="pref_sign_out_clear">Clear All Cookies &amp; Sign Out</string>
+    <string name="pref_sign_out_clear_hint">Full reset</string>
+    <string name="confirm_clear_all_cookies">This clears all cookies, web storage, and signs out of Google.</string>
+    <string name="toast_cookies_cleared">All cookies cleared</string>
+    <string name="pref_reset_stats">Reset Shield Statistics</string>
+    <string name="toast_stats_reset">Statistics reset</string>
+
+    <string name="sec_about">About</string>
+    <string name="about_title">About Lyra</string>
+    <string name="about_summary">Ultra-lightweight open-source Android client for YouTube and YouTube Music with 3-layer ad blocking, cookie consent blocking, Google sign-in, background play, PiP, SponsorBlock, and Return YouTube Dislike.</string>
+    <string name="about_license_label">License</string>
+    <string name="about_stack_label">Architecture</string>
+    <string name="about_apis_label">Open Community APIs</string>
+    <string name="about_source_btn">View Source Code on GitHub</string>
+</resources>

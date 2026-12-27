@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lyra</string>
+
+    <string name="mode_youtube">YouTube</string>
+    <string name="mode_music">Music</string>
+    <string name="shortcut_youtube_long">YouTube Aç</string>
+    <string name="shortcut_music_long">YouTube Music Aç</string>
+
+    <string name="notif_channel_name">Arka Plan Oynatma</string>
+    <string name="notif_channel_desc">YouTube ve YouTube Music arka plan oynatma medya kontrolleri</string>
+
+    <string name="cd_back">Geri</string>
+    <string name="cd_play">Oynat</string>
+    <string name="cd_pause">Duraklat</string>
+    <string name="cd_prev">Önceki</string>
+    <string name="cd_next">Sonraki</string>
+    <string name="cd_stop">Durdur</string>
+    <string name="cd_audio_only">Sadece ses modu</string>
+    <string name="cd_quick_tools">Hızlı oynatma kontrolleri</string>
+    <string name="cd_settings">Ayarlar</string>
+
+    <string name="state_on">Açık</string>
+    <string name="state_off">Kapalı</string>
+    <string name="action_close">Kapat</string>
+    <string name="action_cancel">İptal</string>
+    <string name="action_clear">Temizle</string>
+
+    <string name="quick_controls_title">Hızlı Kontroller</string>
+    <string name="quick_speed">Oynatma Hızı</string>
+    <string name="quick_loop">Tekrarla (Döngü)</string>
+    <string name="quick_sleep_timer">Uyku Zamanlayıcı</string>
+    <string name="quick_pip">Resim İçinde Resim (PiP)</string>
+    <string name="quick_share_url">Bağlantıyı Paylaş</string>
+    <string name="quick_reload">Sayfayı Yenile</string>
+    <string name="sleep_end_of_track">Parça sonunda</string>
+    <string name="sleep_minutes_left">%1$d dk kaldı</string>
+    <string name="sleep_timer_finished">Uyku zamanlayıcı doldu — oynatma duraklatıldı</string>
+    <string name="pip_unsupported">Resim İçinde Resim için Android 8.0+ gerekir</string>
+
+    <string name="shield_summary_line">Reklam: %1$d • İzleyici: %2$d • Atlanan: %3$d</string>
+    <string name="toast_audio_only_on">Sadece ses modu açıldı</string>
+    <string name="toast_audio_only_off">Sadece ses modu kapatıldı</string>
+    <string name="toast_sponsor_skipped">%1$s atlandı (%2$d sn kazanıldı)</string>
+
+    <string name="settings_title">Ayarlar</string>
+    <string name="sec_shield_stats">Koruma İstatistikleri</string>
+    <string name="stat_ads">Reklam</string>
+    <string name="stat_trackers">İzleyici</string>
+    <string name="stat_sponsors">Atlanan</string>
+    <string name="stat_time_saved">Kazanılan</string>
+
+    <string name="sec_ad_cookie">Reklam, Çerez ve İzleyici Kalkanı</string>
+    <string name="pref_ad_block">Reklam Engelleyici</string>
+    <string name="pref_ad_block_desc">3 katmanlı ağ, InnerTube JSON ve video reklam engelleyici</string>
+    <string name="pref_cookie_block">Çerez Onayı Engelleyici</string>
+    <string name="pref_cookie_block_desc">YouTube çerez uyarılarını ve onay pencerelerini otomatik reddet</string>
+    <string name="pref_tracker_block">Üçüncü Parti İzleyici Kalkanı</string>
+    <string name="pref_tracker_block_desc">Analitik, reklam pikselleri ve izleme telemetrisini engelle</string>
+
+    <string name="sec_premium">Premium Oynatma Özellikleri</string>
+    <string name="pref_bg_play">Arka Plan ve Ekran Kapalı Oynatma</string>
+    <string name="pref_bg_play_desc">Kilit ekranı MediaSession kontrolleriyle sesi çalmaya devam et</string>
+    <string name="pref_pip_auto">Otomatik Resim İçinde Resim (PiP)</string>
+    <string name="pref_pip_auto_desc">Video oynarken uygulamadan çıkınca otomatik PiP moduna geç</string>
+    <string name="pref_audio_only">Sadece Ses Modu</string>
+    <string name="pref_audio_only_desc">Daha düşük pil tüketimi için video görüntüsünü gizle</string>
+    <string name="pref_auto_landscape">Tam Ekranda Otomatik Yatay</string>
+    <string name="pref_auto_landscape_desc">Tam ekran videoda otomatik yatay moda geç</string>
+    <string name="pref_music_desktop">Tam YouTube Music Düzeni</string>
+    <string name="pref_music_desktop_desc">Uygulama indirme engelini aşmak için uyarlanabilir web motorunu kullan</string>
+    <string name="pref_ryd">Return YouTube Dislike</string>
+    <string name="pref_ryd_desc">Videolarda topluluk beğenmeme (dislike) sayılarını göster</string>
+
+    <string name="sec_sponsorblock">SponsorBlock</string>
+    <string name="pref_sb_enable">SponsorBlock Etkin</string>
+    <string name="pref_sb_enable_desc">Gizlilik odaklı SHA-256 önek API ile sponsor bölümlerini otomatik atla</string>
+    <string name="sb_cat_sponsor">Sponsor</string>
+    <string name="sb_cat_selfpromo">Kendi Tanıtımı</string>
+    <string name="sb_cat_interaction">Beğen / Abone Ol Hatırlatması</string>
+    <string name="sb_cat_intro">Giriş / Ara</string>
+    <string name="sb_cat_outro">Bitiş / Kapanış</string>
+    <string name="sb_cat_music_offtopic">Müzik Dışı Bölüm</string>
+
+    <string name="sec_interface">Görünüm ve Odaklanma</string>
+    <string name="pref_theme">Uygulama Teması</string>
+    <string name="theme_amoled">AMOLED Saf Siyah</string>
+    <string name="theme_dark">Koyu</string>
+    <string name="theme_light">Açık</string>
+    <string name="theme_system">Sistem Varsayılanı</string>
+    <string name="pref_language">Dil</string>
+    <string name="pref_amoled_css">AMOLED Web Siyahı</string>
+    <string name="pref_amoled_css_desc">YouTube ve Music arayüzünde saf #000000 siyah yüzey kullan</string>
+    <string name="pref_hide_shorts">Shorts Gizle</string>
+    <string name="pref_hide_shorts_desc">Shorts raflarını ve sekmesini kaldır</string>
+    <string name="pref_redirect_shorts">Shorts Videolarını Tam Oynatıcıda Aç</string>
+    <string name="pref_redirect_shorts_desc">/shorts/ bağlantılarını ileri-geri sarılabilir normal oynatıcıya yönlendir</string>
+    <string name="pref_hide_comments">Yorumları Gizle</string>
+    <string name="pref_hide_endcards">Bitiş Ekranı Kartlarını Gizle</string>
+
+    <string name="sec_account_privacy">Google Hesabı ve Çerezler</string>
+    <string name="account_sign_in_google">Google ile Giriş Yap</string>
+    <string name="account_switch_or_manage">Google Hesabı / Değiştir</string>
+    <string name="account_status_signed_in">Giriş yapıldı</string>
+    <string name="account_status_guest">Misafir</string>
+    <string name="pref_purge_trackers">İzleyici Çerezlerini Temizle</string>
+    <string name="pref_purge_trackers_hint">Oturumu korur</string>
+    <string name="toast_trackers_purged">%1$d izleyici çerezi temizlendi (Google oturumu korundu)</string>
+    <string name="pref_sign_out_clear">Tüm Çerezleri Sil ve Çıkış Yap</string>
+    <string name="pref_sign_out_clear_hint">Tam sıfırlama</string>
+    <string name="confirm_clear_all_cookies">Tüm çerezler ve web verileri silinecek, Google oturumunuz kapatılacaktır.</string>
+    <string name="toast_cookies_cleared">Tüm çerezler temizlendi</string>
+    <string name="pref_reset_stats">Koruma İstatistiklerini Sıfırla</string>
+    <string name="toast_stats_reset">İstatistikler sıfırlandı</string>
+
+    <string name="sec_about">Hakkında</string>
+    <string name="about_title">Lyra Hakkında</string>
+    <string name="about_summary">3 katmanlı reklam engelleyici, çerez engelleyici, Google hesap girişi, arka plan oynatma, PiP, SponsorBlock ve Return YouTube Dislike özellikli ultra hafif açık kaynaklı YouTube ve YouTube Music istemcisi.</string>
+    <string name="about_license_label">Lisans</string>
+    <string name="about_stack_label">Mimari</string>
+    <string name="about_apis_label">Açık Topluluk API\'leri</string>
+    <string name="about_source_btn">GitHub\'da Kaynak Kodunu Gör</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lyra_bg">#000000</color>
+    <color name="lyra_accent">#FF2D55</color>
+    <color name="lyra_accent_music">#A855F7</color>
+</resources>

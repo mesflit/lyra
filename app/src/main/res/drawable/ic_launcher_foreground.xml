@@ -1,0 +1,20 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer luminous shield/lyre ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFA855F7"
+        android:strokeWidth="4.5"
+        android:pathData="M54,24C70.57,24 84,37.43 84,54C84,70.57 70.57,84 54,84C37.43,84 24,70.57 24,54C24,37.43 37.43,24 54,24Z" />
+    <!-- Inner crimson play triangle fused with musical pulse -->
+    <path
+        android:fillColor="#FFFF2D55"
+        android:pathData="M45,38L71,54L45,70Z" />
+    <!-- Musical accent dot -->
+    <path
+        android:fillColor="#FF34D399"
+        android:pathData="M73,31C75.76,31 78,33.24 78,36C78,38.76 75.76,41 73,41C70.24,41 68,38.76 68,36C68,33.24 70.24,31 73,31Z" />
+</vector>
