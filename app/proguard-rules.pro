@@ -16,6 +16,7 @@
 -keep public class com.mesflit.lyra.ui.MainActivity
 -keep public class com.mesflit.lyra.ui.PlayerActivity
 -keep public class com.mesflit.lyra.ui.AccountActivity
+-keep public class com.mesflit.lyra.ui.GoogleSignInActivity
 -keep public class com.mesflit.lyra.ui.SettingsActivity
 -keep public class com.mesflit.lyra.ui.AboutActivity
 -keep public class com.mesflit.lyra.player.MediaPlaybackService

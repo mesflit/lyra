@@ -115,24 +115,22 @@
 
     <string name="sec_account_privacy">Google Hesabı ve Gizlilik</string>
     <string name="account_title">Google Hesabı</string>
+    <string name="account_signin_webview_title">Google ile Giriş Yap</string>
+    <string name="account_signin_ephemeral_notice">Geçici giriş ekranı — giriş tamamlanınca WebView ve tüm çerezler anında silinir.</string>
+    <string name="account_sign_in_google">Google ile Giriş Yap</string>
+    <string name="account_switch_google">Google Hesabını Değiştir</string>
     <string name="account_status_signed_in">Giriş yapıldı</string>
     <string name="account_status_guest">Misafir Modu (Sıfır Çerez)</string>
-    <string name="account_zero_webview_desc">Lyra sıfır WebView ve sıfır izleyici çerezi kullanır. Abonelikler ve kişisel akışlar için izleyici-arındırılmış oturum içe aktarma veya OAuth 2.0 Cihaz Akışı ile giriş yapın.</string>
+    <string name="account_ephemeral_login_desc">Tek seferlik geçici Google giriş ekranıyla oturum açın. Lyra tüm izleyici çerezlerini temizler, yalnızca zorunlu oturum anahtarlarını saklar ve WebView\'ı anında yok ederek tüm arayüzü %100 yerel tutar.</string>
     <string name="account_stripped_note">Çerez engelleyici %1$d izleyici çerezi otomatik olarak ayıkladı.</string>
     <string name="account_sign_out">Çıkış Yap ve Kimlik Bilgilerini Sil</string>
     <string name="toast_signed_out">Çıkış yapıldı ve kimlik bilgileri silindi</string>
-    <string name="account_method_cookie_title">Yöntem 1: Tarayıcı Oturumu İçe Aktar (Çerez Arındırmalı)</string>
-    <string name="account_method_cookie_desc">youtube.com veya music.youtube.com Cookie başlığını yapıştırın. Lyra tüm reklam/analitik çerezlerini siler, yalnızca SAPISIDHASH imzası için zorunlu oturum anahtarlarını tutar.</string>
-    <string name="account_verify_import">Arındır, Doğrula ve Giriş Yap</string>
+    <string name="account_method_cookie_title">Gelişmiş: Manuel Oturum İçe Aktar</string>
+    <string name="account_method_cookie_desc">İsteğe bağlı olarak youtube.com veya music.youtube.com Cookie başlığı yapıştırabilirsiniz. Tüm reklam ve analitik çerezleri otomatik silinir.</string>
+    <string name="account_verify_import">Arındır, Doğrula ve İçe Aktar</string>
     <string name="account_cookie_empty">Lütfen önce bir Cookie başlığı yapıştırın</string>
-    <string name="account_verifying">Google oturumu doğrulanıyor…</string>
+    <string name="account_verifying">Google oturumu doğrulanıyor ve izleyici çerezleri temizleniyor…</string>
     <string name="account_import_ok">%1$s olarak giriş yapıldı (%2$d izleyici çerezi engellendi)</string>
-    <string name="account_method_oauth_title">Yöntem 2: Google OAuth 2.0 Cihaz Akışı</string>
-    <string name="account_method_oauth_desc">Google Cloud TV/Cihaz OAuth Client ID ile sistem tarayıcınızda google.com/device sayfasını açar (sıfır WebView).</string>
-    <string name="account_oauth_client_id_hint">OAuth Client ID</string>
-    <string name="account_oauth_client_secret_hint">OAuth Client Secret (isteğe bağlı)</string>
-    <string name="account_start_device_flow">google.com/device Aç ve Eşleştir</string>
-    <string name="account_code_copied">%1$s kodu kopyalandı — tarayıcınızda girin</string>
 
     <string name="pref_clear_history">Yerel Oynatma Geçmişini Temizle</string>
     <string name="toast_history_cleared">Oynatma geçmişi temizlendi</string>

@@ -9,38 +9,121 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * Multi-client native stream resolver (zero WebView, zero third-party extractors).
- * Cascades through InnerTube ANDROID_VR -> IOS (HLS + M4A) -> ANDROID_MUSIC / ANDROID
- * -> optional user/public Piped/Invidious fallback for strict datacenter/VPN IPs.
- * Never loads adPlacements or playerAds; counts any pruned ad slots in Shield stats.
+ * Multi-client native stream resolver updated for late-2026 YouTube InnerTube requirements:
+ * - Fetches & caches fresh X-Goog-Visitor-Id (visitorData) from youtube.com/sw.js_data
+ * - Sends exact X-YouTube-Client-Name & X-YouTube-Client-Version headers
+ * - Uses IOS_PRODUCER (H.264 + AAC HLS, works without PO Token/JS solver) and VISIONOS (HLS) first,
+ *   extracting both full Video+Audio HLS and pure-Audio AAC HLS playlists from the master .m3u8
+ * - Returns ordered candidate streams so NativeMediaPlayerEngine can auto-failover if a stream 403s
  */
 object StreamResolver {
 
     private data class ClientProfile(
         val name: String,
+        val clientIdHeader: String,
+        val clientVersion: String,
         val endpoint: String,
         val origin: String,
         val userAgent: String,
-        val clientJson: () -> JSONObject,
-        val useAuth: Boolean
+        val useAuth: Boolean,
+        val clientJson: (visitorData: String) -> JSONObject
     )
 
     private val defaultFallbackInstances = listOf(
-        "https://pipedapi.kavin.rocks",
         "https://api.piped.private.coffee",
-        "https://inv.nadeko.net"
+        "https://inv.nadeko.net",
+        "https://yewtu.be"
     )
 
+    @Volatile
+    private var cachedVisitorData: String = ""
+
+    @Volatile
+    private var visitorFetchedAtMs: Long = 0L
+
     private val profiles: List<ClientProfile> = listOf(
+        // 1. IOS_PRODUCER (ID 92): H.264 (avc1) + AAC (mp4a) HLS only — 100% hardware-compatible with Android MediaPlayer, no PO token!
         ClientProfile(
-            name = "ANDROID_VR",
+            name = "IOS_PRODUCER",
+            clientIdHeader = "92",
+            clientVersion = "0.147.945",
             endpoint = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
             origin = "https://www.youtube.com",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            clientJson = {
+            userAgent = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            useAuth = false,
+            clientJson = { vd ->
+                JSONObject().apply {
+                    put("clientName", "IOS_PRODUCER")
+                    put("clientVersion", "0.147.945")
+                    put("deviceMake", "Apple")
+                    put("deviceModel", "iPhone16,2")
+                    put("osName", "iPhone")
+                    put("osVersion", "18.3.2.22D82")
+                    put("hl", Locale.getDefault().language.ifBlank { "en" })
+                    put("gl", Locale.getDefault().country.ifBlank { "US" })
+                    if (vd.isNotBlank()) put("visitorData", vd)
+                }
+            }
+        ),
+        // 2. VISIONOS (ID 101): High-res HLS + separate AAC audio playlist, no PO token / no JS player needed!
+        ClientProfile(
+            name = "VISIONOS",
+            clientIdHeader = "101",
+            clientVersion = "1.02",
+            endpoint = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            origin = "https://www.youtube.com",
+            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            useAuth = false,
+            clientJson = { vd ->
+                JSONObject().apply {
+                    put("clientName", "VISIONOS")
+                    put("clientVersion", "1.02")
+                    put("deviceMake", "Apple")
+                    put("deviceModel", "RealityDevice17,1")
+                    put("osName", "visionOS")
+                    put("osVersion", "26.5.23O471")
+                    put("hl", Locale.getDefault().language.ifBlank { "en" })
+                    put("gl", Locale.getDefault().country.ifBlank { "US" })
+                    if (vd.isNotBlank()) put("visitorData", vd)
+                }
+            }
+        ),
+        // 3. IOS (ID 5): HLS + direct streams fallback
+        ClientProfile(
+            name = "IOS",
+            clientIdHeader = "5",
+            clientVersion = "21.26.4",
+            endpoint = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            origin = "https://www.youtube.com",
+            userAgent = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            useAuth = false,
+            clientJson = { vd ->
+                JSONObject().apply {
+                    put("clientName", "IOS")
+                    put("clientVersion", "21.26.4")
+                    put("deviceMake", "Apple")
+                    put("deviceModel", "iPhone16,2")
+                    put("osName", "iPhone")
+                    put("osVersion", "18.3.2.22D82")
+                    put("hl", Locale.getDefault().language.ifBlank { "en" })
+                    put("gl", Locale.getDefault().country.ifBlank { "US" })
+                    if (vd.isNotBlank()) put("visitorData", vd)
+                }
+            }
+        ),
+        // 4. ANDROID_VR (ID 28): Authenticated / muxed MP4 fallback
+        ClientProfile(
+            name = "ANDROID_VR",
+            clientIdHeader = "28",
+            clientVersion = "1.65.10",
+            endpoint = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            origin = "https://www.youtube.com",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            useAuth = true,
+            clientJson = { vd ->
                 JSONObject().apply {
                     put("clientName", "ANDROID_VR")
-                    put("clientVersion", "1.61.48")
+                    put("clientVersion", "1.65.10")
                     put("deviceMake", "Oculus")
                     put("deviceModel", "Quest 3")
                     put("androidSdkVersion", 32)
@@ -48,35 +131,20 @@ object StreamResolver {
                     put("osVersion", "12L")
                     put("hl", Locale.getDefault().language.ifBlank { "en" })
                     put("gl", Locale.getDefault().country.ifBlank { "US" })
+                    if (vd.isNotBlank()) put("visitorData", vd)
                 }
-            },
-            useAuth = true
+            }
         ),
-        ClientProfile(
-            name = "IOS",
-            endpoint = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-            origin = "https://www.youtube.com",
-            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-            clientJson = {
-                JSONObject().apply {
-                    put("clientName", "IOS")
-                    put("clientVersion", "20.10.4")
-                    put("deviceMake", "Apple")
-                    put("deviceModel", "iPhone16,2")
-                    put("osName", "iPhone")
-                    put("osVersion", "18.3.2.22D82")
-                    put("hl", Locale.getDefault().language.ifBlank { "en" })
-                    put("gl", Locale.getDefault().country.ifBlank { "US" })
-                }
-            },
-            useAuth = false
-        ),
+        // 5. ANDROID_MUSIC (ID 21): Authenticated music fallback
         ClientProfile(
             name = "ANDROID_MUSIC",
+            clientIdHeader = "21",
+            clientVersion = "7.29.52",
             endpoint = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
             origin = "https://music.youtube.com",
             userAgent = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14) gzip",
-            clientJson = {
+            useAuth = true,
+            clientJson = { vd ->
                 JSONObject().apply {
                     put("clientName", "ANDROID_MUSIC")
                     put("clientVersion", "7.29.52")
@@ -85,38 +153,28 @@ object StreamResolver {
                     put("osVersion", "14")
                     put("hl", Locale.getDefault().language.ifBlank { "en" })
                     put("gl", Locale.getDefault().country.ifBlank { "US" })
+                    if (vd.isNotBlank()) put("visitorData", vd)
                 }
-            },
-            useAuth = true
-        ),
-        ClientProfile(
-            name = "TVHTML5",
-            endpoint = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-            origin = "https://www.youtube.com",
-            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-            clientJson = {
-                JSONObject().apply {
-                    put("clientName", "TVHTML5")
-                    put("clientVersion", "7.20250214.12.00")
-                    put("hl", Locale.getDefault().language.ifBlank { "en" })
-                    put("gl", Locale.getDefault().country.ifBlank { "US" })
-                }
-            },
-            useAuth = true
+            }
         )
     )
 
-    fun resolve(prefs: PrefsStore, videoId: String, preferMusic: Boolean): Result<ResolvedStreams> {
-        var lastError = "Unable to resolve stream"
+    /**
+     * Resolves playable stream candidates in priority order.
+     * Supports skipping previously failed sources so NativeMediaPlayerEngine can failover automatically.
+     */
+    fun resolve(
+        prefs: PrefsStore,
+        videoId: String,
+        preferMusic: Boolean,
+        skipSources: Set<String> = emptySet()
+    ): Result<ResolvedStreams> {
+        val visitorData = getFreshVisitorData()
+        var lastError = "Unable to resolve playable stream"
 
-        val orderedProfiles = if (preferMusic && prefs.getAccountProfile().signedIn) {
-            listOf(profiles[2], profiles[0], profiles[1], profiles[3])
-        } else {
-            profiles
-        }
-
-        for (profile in orderedProfiles) {
-            val resolved = tryInnerTubeProfile(prefs, videoId, profile)
+        for (profile in profiles) {
+            if (skipSources.contains(profile.name)) continue
+            val resolved = tryInnerTubeProfile(prefs, videoId, profile, visitorData)
             if (resolved.isSuccess) {
                 return resolved
             } else {
@@ -124,12 +182,14 @@ object StreamResolver {
             }
         }
 
-        // Fallback to user-configured or public Piped / Invidious instance when IP is restricted
+        // Fallback to user-configured or public Piped / Invidious instance
         val fallbacks = buildList {
             if (prefs.fallbackInstanceUrl.isNotBlank()) add(prefs.fallbackInstanceUrl.trimEnd('/'))
             addAll(defaultFallbackInstances)
         }
         for (base in fallbacks) {
+            val tag = "Fallback:$base"
+            if (skipSources.contains(tag)) continue
             val resolved = tryFallbackInstance(base, videoId)
             if (resolved != null) {
                 return Result.success(resolved)
@@ -139,27 +199,66 @@ object StreamResolver {
         return Result.failure(IllegalStateException(lastError))
     }
 
+    private fun getFreshVisitorData(): String {
+        val now = System.currentTimeMillis()
+        if (cachedVisitorData.isNotBlank() && now - visitorFetchedAtMs < 20 * 60_000L) {
+            return cachedVisitorData
+        }
+        try {
+            val resp = HttpClient.get(
+                url = "https://www.youtube.com/sw.js_data",
+                headers = mapOf(
+                    "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
+                ),
+                timeoutMs = 6000
+            )
+            if (resp.code == 200 && resp.body.isNotBlank()) {
+                val cleaned = resp.body.removePrefix(")]}'").trim()
+                val arr = JSONArray(cleaned)
+                val vd = arr.optJSONArray(0)
+                    ?.optJSONArray(2)
+                    ?.optJSONArray(0)
+                    ?.optJSONArray(0)
+                    ?.optString(13)
+                    .orEmpty()
+                if (vd.length > 10) {
+                    cachedVisitorData = vd
+                    visitorFetchedAtMs = now
+                    return vd
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return cachedVisitorData
+    }
+
     private fun tryInnerTubeProfile(
         prefs: PrefsStore,
         videoId: String,
-        profile: ClientProfile
+        profile: ClientProfile,
+        visitorData: String
     ): Result<ResolvedStreams> {
         return try {
             val body = JSONObject().apply {
                 put("context", JSONObject().apply {
-                    put("client", profile.clientJson())
+                    put("client", profile.clientJson(visitorData))
                 })
                 put("videoId", videoId)
                 put("contentCheckOk", true)
                 put("racyCheckOk", true)
             }.toString()
 
-            val headers = if (profile.useAuth) {
+            val headers = if (profile.useAuth && prefs.getAccountProfile().signedIn) {
                 GoogleAuthManager.buildAuthHeaders(prefs, profile.origin)
             } else {
                 linkedMapOf("Origin" to profile.origin, "Referer" to "${profile.origin}/")
             }
             headers["User-Agent"] = profile.userAgent
+            headers["X-YouTube-Client-Name"] = profile.clientIdHeader
+            headers["X-YouTube-Client-Version"] = profile.clientVersion
+            if (visitorData.isNotBlank()) {
+                headers["X-Goog-Visitor-Id"] = visitorData
+            }
 
             val resp = HttpClient.postJson(profile.endpoint, body, headers, timeoutMs = 9000)
             if (resp.code !in 200..299) {
@@ -168,11 +267,10 @@ object StreamResolver {
 
             val root = JSONObject(resp.body)
 
-            // Count & completely ignore adPlacements / playerAds / adSlots
-            val adPlacements = root.optJSONArray("adPlacements")?.length() ?: 0
-            val playerAds = root.optJSONArray("playerAds")?.length() ?: 0
-            val adSlots = root.optJSONArray("adSlots")?.length() ?: 0
-            val totalAds = adPlacements + playerAds + adSlots
+            // Count & discard any adPlacements / playerAds / adSlots
+            val totalAds = (root.optJSONArray("adPlacements")?.length() ?: 0) +
+                (root.optJSONArray("playerAds")?.length() ?: 0) +
+                (root.optJSONArray("adSlots")?.length() ?: 0)
             if (totalAds > 0 && prefs.adBlockEnabled) {
                 prefs.incrementAdsBlocked(totalAds.toLong())
             }
@@ -186,16 +284,21 @@ object StreamResolver {
             }
 
             val hlsUrl = streaming.optString("hlsManifestUrl").takeIf { it.startsWith("http") }
+            var hlsAudioUrl: String? = null
+
+            // Extract pure-audio AAC playlist URI directly from master HLS manifest for YouTube Music / Audio-Only mode!
+            if (hlsUrl != null) {
+                hlsAudioUrl = extractBestHlsAudioUri(hlsUrl, profile.userAgent)
+            }
+
             val videoFormats = ArrayList<StreamFormat>()
             val audioFormats = ArrayList<StreamFormat>()
 
-            // Muxed progressive MP4 streams (audio+video synced natively by MediaPlayer)
-            parseFormatArray(streaming.optJSONArray("formats"), videoFormats, audioFormats, isAdaptive = false)
-            // Adaptive audio streams (M4A / Opus for YouTube Music & Audio-Only mode!)
-            parseFormatArray(streaming.optJSONArray("adaptiveFormats"), videoFormats, audioFormats, isAdaptive = true)
+            parseFormatArray(streaming.optJSONArray("formats"), videoFormats, audioFormats, isAdaptive = false, profile.userAgent)
+            parseFormatArray(streaming.optJSONArray("adaptiveFormats"), videoFormats, audioFormats, isAdaptive = true, profile.userAgent)
 
             if (hlsUrl == null && videoFormats.isEmpty() && audioFormats.isEmpty()) {
-                return Result.failure(IllegalStateException("${profile.name}: No direct playable streams"))
+                return Result.failure(IllegalStateException("${profile.name}: No playable streams"))
             }
 
             val details = root.optJSONObject("videoDetails")
@@ -219,6 +322,8 @@ object StreamResolver {
                     durationSec = durationSec,
                     thumbnailUrl = thumb.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
                     hlsUrl = hlsUrl,
+                    hlsAudioUrl = hlsAudioUrl,
+                    userAgent = profile.userAgent,
                     videoFormats = videoFormats.sortedByDescending { it.bitrate },
                     audioFormats = audioFormats.sortedByDescending { it.bitrate },
                     sourceName = profile.name
@@ -229,11 +334,37 @@ object StreamResolver {
         }
     }
 
+    /**
+     * Parses the HLS master playlist to locate the highest-quality AAC audio-only playlist URI
+     * (#EXT-X-MEDIA:...,TYPE=AUDIO,...,URI="https://...").
+     */
+    private fun extractBestHlsAudioUri(masterHlsUrl: String, userAgent: String): String? {
+        return try {
+            val resp = HttpClient.get(masterHlsUrl, mapOf("User-Agent" to userAgent), timeoutMs = 6000)
+            if (resp.code != 200) return null
+            val uriRegex = Regex("""URI="([^"]+)"""")
+            var bestAudio: String? = null
+            for (line in resp.body.lineSequence()) {
+                if (line.startsWith("#EXT-X-MEDIA") && line.contains("TYPE=AUDIO")) {
+                    val uri = uriRegex.find(line)?.groupValues?.getOrNull(1)
+                    if (!uri.isNullOrBlank() && uri.startsWith("http")) {
+                        // Prefer mp4a.40.2 (AAC-LC 128kbps) / last listed higher-bitrate audio track
+                        bestAudio = uri
+                    }
+                }
+            }
+            bestAudio
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun parseFormatArray(
         arr: JSONArray?,
         videoOut: MutableList<StreamFormat>,
         audioOut: MutableList<StreamFormat>,
-        isAdaptive: Boolean
+        isAdaptive: Boolean,
+        userAgent: String
     ) {
         if (arr == null) return
         for (i in 0 until arr.length()) {
@@ -242,8 +373,7 @@ object StreamResolver {
             if (!url.startsWith("http")) continue
             val mime = f.optString("mimeType")
             val bitrate = f.optInt("bitrate", 0)
-            val quality = f.optString("qualityLabel")
-                .ifBlank { f.optString("audioQuality", "Audio") }
+            val quality = f.optString("qualityLabel").ifBlank { f.optString("audioQuality", "Audio") }
 
             if (mime.startsWith("audio/")) {
                 audioOut.add(
@@ -252,7 +382,8 @@ object StreamResolver {
                         qualityLabel = "${(bitrate / 1000).coerceAtLeast(64)} kbps",
                         mimeType = mime,
                         bitrate = bitrate,
-                        isAudioOnly = true
+                        isAudioOnly = true,
+                        userAgent = userAgent
                     )
                 )
             } else if (!isAdaptive && mime.startsWith("video/")) {
@@ -262,7 +393,8 @@ object StreamResolver {
                         qualityLabel = quality.ifBlank { "360p" },
                         mimeType = mime,
                         bitrate = bitrate,
-                        isAudioOnly = false
+                        isAudioOnly = false,
+                        userAgent = userAgent
                     )
                 )
             }
@@ -270,13 +402,9 @@ object StreamResolver {
     }
 
     private fun tryFallbackInstance(baseUrl: String, videoId: String): ResolvedStreams? {
-        // Try Piped API schema (/streams/{id}) first, then Invidious (/api/v1/videos/{id})
+        val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
         try {
-            val resp = HttpClient.get(
-                "$baseUrl/streams/$videoId",
-                mapOf("User-Agent" to "Lyra-Android/2.0 (+https://github.com/mesflit/lyra)"),
-                timeoutMs = 7000
-            )
+            val resp = HttpClient.get("$baseUrl/streams/$videoId", mapOf("User-Agent" to ua), timeoutMs = 7000)
             if (resp.code == 200 && resp.body.startsWith("{")) {
                 val obj = JSONObject(resp.body)
                 val hls = obj.optString("hls").takeIf { it.startsWith("http") }
@@ -289,13 +417,7 @@ object StreamResolver {
                         val u = s.optString("url")
                         if (u.startsWith("http") && !s.optBoolean("videoOnly", true)) {
                             videos.add(
-                                StreamFormat(
-                                    url = u,
-                                    qualityLabel = s.optString("quality", "360p"),
-                                    mimeType = s.optString("mimeType", "video/mp4"),
-                                    bitrate = s.optInt("bitrate", 0),
-                                    isAudioOnly = false
-                                )
+                                StreamFormat(u, s.optString("quality", "360p"), s.optString("mimeType", "video/mp4"), s.optInt("bitrate", 0), false, false, ua)
                             )
                         }
                     }
@@ -307,13 +429,7 @@ object StreamResolver {
                         val u = s.optString("url")
                         if (u.startsWith("http")) {
                             audios.add(
-                                StreamFormat(
-                                    url = u,
-                                    qualityLabel = s.optString("quality", "Audio"),
-                                    mimeType = s.optString("mimeType", "audio/mp4"),
-                                    bitrate = s.optInt("bitrate", 0),
-                                    isAudioOnly = true
-                                )
+                                StreamFormat(u, s.optString("quality", "Audio"), s.optString("mimeType", "audio/mp4"), s.optInt("bitrate", 0), true, false, ua)
                             )
                         }
                     }
@@ -327,9 +443,10 @@ object StreamResolver {
                         durationSec = obj.optLong("duration", 0L),
                         thumbnailUrl = obj.optString("thumbnailUrl", "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"),
                         hlsUrl = hls,
+                        userAgent = ua,
                         videoFormats = videos.sortedByDescending { it.bitrate },
                         audioFormats = audios.sortedByDescending { it.bitrate },
-                        sourceName = "Piped"
+                        sourceName = "Fallback:$baseUrl"
                     )
                 }
             }
@@ -337,11 +454,7 @@ object StreamResolver {
         }
 
         try {
-            val resp = HttpClient.get(
-                "$baseUrl/api/v1/videos/$videoId",
-                mapOf("User-Agent" to "Lyra-Android/2.0 (+https://github.com/mesflit/lyra)"),
-                timeoutMs = 7000
-            )
+            val resp = HttpClient.get("$baseUrl/api/v1/videos/$videoId", mapOf("User-Agent" to ua), timeoutMs = 7000)
             if (resp.code == 200 && resp.body.startsWith("{")) {
                 val obj = JSONObject(resp.body)
                 val hls = obj.optString("hlsUrl").takeIf { it.startsWith("http") }
@@ -354,13 +467,7 @@ object StreamResolver {
                         val u = s.optString("url")
                         if (u.startsWith("http")) {
                             videos.add(
-                                StreamFormat(
-                                    url = u,
-                                    qualityLabel = s.optString("qualityLabel", "360p"),
-                                    mimeType = s.optString("type", "video/mp4"),
-                                    bitrate = s.optString("bitrate").toIntOrNull() ?: 0,
-                                    isAudioOnly = false
-                                )
+                                StreamFormat(u, s.optString("qualityLabel", "360p"), s.optString("type", "video/mp4"), s.optString("bitrate").toIntOrNull() ?: 0, false, false, ua)
                             )
                         }
                     }
@@ -373,13 +480,7 @@ object StreamResolver {
                         val type = s.optString("type")
                         if (u.startsWith("http") && type.startsWith("audio/")) {
                             audios.add(
-                                StreamFormat(
-                                    url = u,
-                                    qualityLabel = "Audio",
-                                    mimeType = type,
-                                    bitrate = s.optString("bitrate").toIntOrNull() ?: 0,
-                                    isAudioOnly = true
-                                )
+                                StreamFormat(u, "Audio", type, s.optString("bitrate").toIntOrNull() ?: 0, true, false, ua)
                             )
                         }
                     }
@@ -393,9 +494,10 @@ object StreamResolver {
                         durationSec = obj.optLong("lengthSeconds", 0L),
                         thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
                         hlsUrl = hls,
+                        userAgent = ua,
                         videoFormats = videos.sortedByDescending { it.bitrate },
                         audioFormats = audios.sortedByDescending { it.bitrate },
-                        sourceName = "Invidious"
+                        sourceName = "Fallback:$baseUrl"
                     )
                 }
             }

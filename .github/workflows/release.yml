@@ -92,19 +92,19 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: "Lyra ${{ steps.meta.outputs.tag }}"
           body: |
-            ## Lyra ${{ steps.meta.outputs.tag }} — 100% Native Zero-WebView
+            ## Lyra ${{ steps.meta.outputs.tag }} — 100% Native UI & Player
 
             - **Package ID:** `com.mesflit.lyra`
             - **Signed APK Size:** **${{ steps.assets.outputs.apk_size_kb }} KB** (${{ steps.assets.outputs.apk_size_bytes }} bytes)
-            - **Engine:** 100% Native Kotlin + Android `MediaPlayer` + `SurfaceView` + Direct InnerTube API (**Zero WebView**, **Zero Third-Party Dependencies**)
+            - **Engine:** Native Kotlin + Android `MediaPlayer` + `SurfaceView` + Direct InnerTube HLS (`IOS_PRODUCER` / `VISIONOS`) — Zero Third-Party Dependencies
             - **Minimum Android:** Android 7.0 (API 24)
             - **License:** GNU GPL v3.0
 
             ### Highlights
-            - **Zero WebView**: Pure native Android UI for **YouTube**, **YouTube Music**, **Library** (Favorites, History, Subscriptions), live search suggestions, and persistent Mini-Player
-            - **Ad-Free & Cookie-Free by Architecture**: Never requests or renders ad streams, zero browser cookie jar, automatic tracker-cookie stripping
-            - **WebView-Free Google Sign-In**: Supports sanitized `SAPISIDHASH` session import and OAuth 2.0 Device Flow (`google.com/device`)
-            - **Native Premium Player**: Background & screen-off playback with `MediaSession` lock-screen controls, Picture-in-Picture (PiP), Audio-Only mode, Quality selector, Playback Speed (`0.5x–3.0x`), Loop, Sleep Timer, double-tap seek, SponsorBlock (SHA-256 prefix), and Return YouTube Dislike
+            - **100% Native UI & Player**: Pure Android Views for **YouTube**, **YouTube Music**, **Library**, live search suggestions, Mini-Player, and hardware-accelerated video/audio playback
+            - **One-Tap Google Sign-In (Ephemeral Login)**: Uses a temporary login screen solely for Google auth, strips all tracking cookies into `SAPISIDHASH` tokens, and immediately destroys & wipes the WebView so zero WebView stays in the app
+            - **Fixed 2026 Video & Music Streaming**: Fresh `visitorData` + `IOS_PRODUCER` (H.264/AAC HLS) & `VISIONOS` (HLS) cascade + pure-Audio AAC HLS extraction + per-stream User-Agent matching + automatic failover
+            - **Native Premium Features**: Background & screen-off playback (`MediaSession`), Picture-in-Picture (PiP), Audio-Only mode, Quality selector, Speed (`0.5x–3.0x`), Loop, Sleep Timer, SponsorBlock (SHA-256), and Return YouTube Dislike
 
             ### Verification
             Verify download integrity with `SHA256SUMS.txt` attached to this release:

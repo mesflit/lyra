@@ -1,13 +1,9 @@
 package com.mesflit.lyra.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Typeface
-import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -19,18 +15,14 @@ import com.mesflit.lyra.auth.GoogleAuthManager
 import java.util.concurrent.Executors
 
 /**
- * 100% WebView-free Google Account sign-in & cookie privacy manager.
- * Supports:
- * 1) Sanitized Browser Session Import (SAPISIDHASH) — strips all ad/tracker cookies automatically.
- * 2) OAuth 2.0 Device Flow (opens https://www.google.com/device in system browser).
+ * Native Google Account & Cookie Privacy Manager.
+ * Primary flow launches ephemeral GoogleSignInActivity (one-shot WebView torn down & wiped immediately
+ * upon login), keeping 100% of Lyra's main UI and player completely WebView-free.
  */
 class AccountActivity : BaseActivity() {
 
     private lateinit var content: LinearLayout
     private val ioExecutor = Executors.newSingleThreadExecutor()
-
-    @Volatile
-    private var pollingDevice = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,8 +51,12 @@ class AccountActivity : BaseActivity() {
         render()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::content.isInitialized) render()
+    }
+
     override fun onDestroy() {
-        pollingDevice = false
         ioExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -69,7 +65,7 @@ class AccountActivity : BaseActivity() {
         content.removeAllViews()
         val profile = prefs.getAccountProfile()
 
-        // Status Card
+        // Account Status Card
         val statusCard = makeCard().apply {
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
@@ -87,31 +83,41 @@ class AccountActivity : BaseActivity() {
             text = if (profile.signedIn) {
                 buildString {
                     if (profile.handle.isNotBlank()) append(profile.handle).append(" • ")
-                    append(profile.authMethod.uppercase())
+                    append("SAPISIDHASH")
                     if (profile.strippedTrackersCount > 0) {
                         append("\n").append(getString(R.string.account_stripped_note, profile.strippedTrackersCount))
                     }
                 }
             } else {
-                getString(R.string.account_zero_webview_desc)
+                getString(R.string.account_ephemeral_login_desc)
             }
             textSize = 13f
             setTextColor(palette.textSecondary)
             setPadding(0, dp(6), 0, 0)
         })
 
+        // Primary One-Tap Google Sign-In Button (Ephemeral Login WebView -> Immediate Teardown)
+        val signInBtn = makeButton(
+            label = if (profile.signedIn) getString(R.string.account_switch_google) else getString(R.string.account_sign_in_google),
+            accentColor = palette.accentShield
+        ) {
+            startActivity(Intent(this, GoogleSignInActivity::class.java))
+        }
+        (signInBtn.layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
+        statusCard.addView(signInBtn)
+
         if (profile.signedIn) {
-            statusCard.addView(makeButton(getString(R.string.account_sign_out), palette.danger) {
+            val signOutBtn = makeButton(getString(R.string.account_sign_out), palette.danger) {
                 prefs.clearAccount()
                 Toast.makeText(this, R.string.toast_signed_out, Toast.LENGTH_SHORT).show()
                 render()
-            }.apply {
-                (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
-            })
+            }
+            (signOutBtn.layoutParams as LinearLayout.LayoutParams).topMargin = dp(10)
+            statusCard.addView(signOutBtn)
         }
         content.addView(statusCard)
 
-        // Method 1: Sanitized Browser Session (SAPISIDHASH)
+        // Optional Manual Cookie Import (Power Users)
         content.addView(makeSectionLabel(getString(R.string.account_method_cookie_title)))
         val cookieCard = makeCard().apply { setPadding(dp(16), dp(14), dp(16), dp(14)) }
         cookieCard.addView(TextView(this).apply {
@@ -125,8 +131,8 @@ class AccountActivity : BaseActivity() {
             setHintTextColor(palette.textSecondary)
             setTextColor(palette.textPrimary)
             textSize = 13f
-            minLines = 3
-            maxLines = 5
+            minLines = 2
+            maxLines = 4
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = UiDrawables.card(palette.bg, palette.border, dpF(10f), dp(1))
             layoutParams = LinearLayout.LayoutParams(
@@ -136,7 +142,7 @@ class AccountActivity : BaseActivity() {
         }
         cookieCard.addView(cookieInput)
 
-        val btnVerify = makeButton(getString(R.string.account_verify_import), palette.accentShield) {
+        val btnVerify = makeButton(getString(R.string.account_verify_import), palette.accentMusic) {
             val raw = cookieInput.text?.toString().orEmpty().trim()
             if (raw.isBlank()) {
                 Toast.makeText(this, R.string.account_cookie_empty, Toast.LENGTH_SHORT).show()
@@ -162,124 +168,6 @@ class AccountActivity : BaseActivity() {
         (btnVerify.layoutParams as LinearLayout.LayoutParams).topMargin = dp(10)
         cookieCard.addView(btnVerify)
         content.addView(cookieCard)
-
-        // Method 2: Google OAuth 2.0 Device Flow (System Browser, Zero WebView)
-        content.addView(makeSectionLabel(getString(R.string.account_method_oauth_title)))
-        val oauthCard = makeCard().apply { setPadding(dp(16), dp(14), dp(16), dp(14)) }
-        oauthCard.addView(TextView(this).apply {
-            text = getString(R.string.account_method_oauth_desc)
-            textSize = 13f
-            setTextColor(palette.textSecondary)
-        })
-
-        val clientIdInput = EditText(this).apply {
-            hint = getString(R.string.account_oauth_client_id_hint)
-            setText(prefs.oauthClientId)
-            setHintTextColor(palette.textSecondary)
-            setTextColor(palette.textPrimary)
-            textSize = 13f
-            isSingleLine = true
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = UiDrawables.card(palette.bg, palette.border, dpF(10f), dp(1))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
-        }
-        oauthCard.addView(clientIdInput)
-
-        val clientSecretInput = EditText(this).apply {
-            hint = getString(R.string.account_oauth_client_secret_hint)
-            setText(prefs.oauthClientSecret)
-            setHintTextColor(palette.textSecondary)
-            setTextColor(palette.textPrimary)
-            textSize = 13f
-            isSingleLine = true
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = UiDrawables.card(palette.bg, palette.border, dpF(10f), dp(1))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        oauthCard.addView(clientSecretInput)
-
-        val deviceCodeDisplay = TextView(this).apply {
-            textSize = 22f
-            typeface = Typeface.create("monospace", Typeface.BOLD)
-            setTextColor(palette.accentMusic)
-            gravity = Gravity.CENTER
-            visibility = View.GONE
-            setPadding(0, dp(12), 0, dp(6))
-        }
-        oauthCard.addView(deviceCodeDisplay)
-
-        val btnStartOAuth = makeButton(getString(R.string.account_start_device_flow), palette.accentMusic) {
-            val cid = clientIdInput.text?.toString().orEmpty().trim()
-            val csec = clientSecretInput.text?.toString().orEmpty().trim()
-            if (cid.isBlank()) {
-                Toast.makeText(this, R.string.account_oauth_client_id_hint, Toast.LENGTH_SHORT).show()
-                return@makeButton
-            }
-            prefs.oauthClientId = cid
-            prefs.oauthClientSecret = csec
-            ioExecutor.execute {
-                val res = GoogleAuthManager.startOAuthDeviceFlow(cid)
-                mainHandler.post {
-                    res.onSuccess { session ->
-                        deviceCodeDisplay.text = session.userCode
-                        deviceCodeDisplay.visibility = View.VISIBLE
-                        val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("Google Device Code", session.userCode))
-                        Toast.makeText(
-                            this,
-                            getString(R.string.account_code_copied, session.userCode),
-                            Toast.LENGTH_LONG
-                        ).show()
-                        try {
-                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(session.verificationUrl)))
-                        } catch (_: Throwable) {
-                        }
-                        beginDevicePolling(cid, csec, session.deviceCode, session.intervalSec)
-                    }.onFailure { err ->
-                        Toast.makeText(this, err.message ?: "OAuth error", Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-        }
-        (btnStartOAuth.layoutParams as LinearLayout.LayoutParams).topMargin = dp(10)
-        oauthCard.addView(btnStartOAuth)
-        content.addView(oauthCard)
-    }
-
-    private fun beginDevicePolling(cid: String, csec: String, deviceCode: String, intervalSec: Int) {
-        pollingDevice = true
-        ioExecutor.execute {
-            val deadline = System.currentTimeMillis() + 5 * 60_000L
-            while (pollingDevice && System.currentTimeMillis() < deadline) {
-                try {
-                    Thread.sleep(intervalSec * 1000L)
-                } catch (_: InterruptedException) {
-                    break
-                }
-                if (!pollingDevice) break
-                val status = GoogleAuthManager.pollOAuthDeviceToken(prefs, cid, csec, deviceCode)
-                if (status == "ok") {
-                    pollingDevice = false
-                    mainHandler.post {
-                        Toast.makeText(this, R.string.account_status_signed_in, Toast.LENGTH_LONG).show()
-                        render()
-                    }
-                    break
-                } else if (status != "pending") {
-                    pollingDevice = false
-                    mainHandler.post {
-                        Toast.makeText(this, "OAuth: $status", Toast.LENGTH_LONG).show()
-                    }
-                    break
-                }
-            }
-        }
     }
 
     private fun makeCard(): LinearLayout = LinearLayout(this).apply {

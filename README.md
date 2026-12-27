@@ -28,11 +28,10 @@
 - **Ad-Free & Cookie-Free by Architecture**:
   - Directly queries YouTube (`WEB`) & YouTube Music (`WEB_REMIX`) InnerTube APIs over HTTPS and discards all ad/promoted renderers (`adSlotRenderer`, `promotedSparkles*`, `adPlacements`, `playerAds`) at parse time.
   - Zero browser cookie jar; guest requests send only a minimal non-tracking `SOCS` header.
-- **WebView-Free Google Account Sign-In (`AccountActivity`)**:
-  - **Sanitized Browser Session (`SAPISIDHASH`)**: Paste your YouTube Cookie header and Lyra automatically strips every ad/analytics cookie (`_ga`, `IDE`, `NID`, `DSID`, etc.), retains only essential auth tokens, signs requests natively with SHA-1 `SAPISIDHASH`, and verifies your live Google profile.
-  - **OAuth 2.0 Device Flow**: Pairs via `https://www.google.com/device` in your system browser with zero embedded WebView.
-- **Multi-Client Native Stream Resolver (`StreamResolver`)**:
-  - Cascades through InnerTube `ANDROID_VR` → `IOS` (native HLS adaptive streams + M4A audio) → `ANDROID_MUSIC` → `TVHTML5`, plus optional configurable Piped/Invidious fallback for strict VPN/datacenter networks.
+- **One-Tap Google Account Sign-In (`GoogleSignInActivity` → Immediate Teardown)**:
+  - Opens a temporary login screen solely for Google authentication, automatically strips every ad/analytics cookie (`_ga`, `IDE`, `NID`, `DSID`, etc.), verifies your Google profile via `SAPISIDHASH`, and **immediately destroys & wipes the WebView** so zero WebView ever remains in Lyra's native UI.
+- **2026 Multi-Client Native Stream Resolver (`StreamResolver`)**:
+  - Fetches fresh `visitorData` (`X-Goog-Visitor-Id`) and cascades through `IOS_PRODUCER` (H.264 + AAC HLS, no PO token) → `VISIONOS` (HLS) → `IOS` → `ANDROID_VR` → `ANDROID_MUSIC` with automatic playback failover, exact per-stream User-Agent matching, and pure-Audio AAC HLS extraction for YouTube Music & Audio-Only mode.
 - **Full Premium Playback Suite**:
   - **Background & Screen-Off Playback**: Pure Platform `MediaPlaybackService` (`foregroundServiceType="mediaPlayback"`) + native `MediaSession` + `Notification.MediaStyle` lock-screen & Bluetooth controls, AudioFocus, and headphone-unplug auto-pause.
   - **Picture-in-Picture (PiP)**: Auto-enter PiP with Play/Pause, Next, and Previous `RemoteAction` buttons (Android 8.0+).
