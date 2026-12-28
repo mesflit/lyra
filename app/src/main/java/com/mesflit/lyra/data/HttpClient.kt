@@ -37,6 +37,42 @@ object HttpClient {
         return readResponse(conn)
     }
 
+    /**
+     * Fast 2-byte GET Range probe to verify googlevideo stream playability (avoids HEAD 403 false-negatives).
+     */
+    fun probeGetRange(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 5_000
+    ): Int {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                instanceFollowRedirects = true
+                useCaches = false
+                setRequestProperty("Range", "bytes=0-1")
+                setRequestProperty("Connection", "keep-alive")
+                for ((k, v) in headers) setRequestProperty(k, v)
+            }
+            val code = conn.responseCode
+            try {
+                (if (code in 200..299) conn.inputStream else conn.errorStream)?.close()
+            } catch (_: Throwable) {
+            }
+            code
+        } catch (_: Throwable) {
+            -1
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     fun postJson(
         url: String,
         jsonBody: String,

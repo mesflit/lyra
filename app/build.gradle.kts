@@ -11,8 +11,8 @@ android {
         applicationId = "com.mesflit.lyra"
         minSdk = 24
         targetSdk = 35
-        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull()) ?: 9
-        versionName = System.getenv("VERSION_NAME") ?: "2.6.0"
+        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull()) ?: 10
+        versionName = System.getenv("VERSION_NAME") ?: "3.0.0"
 
         vectorDrawables.useSupportLibrary = false
     }
@@ -90,6 +90,8 @@ android {
 }
 
 dependencies {
-    // Intentionally zero third-party UI/network/media dependencies to keep signed APK ultra-small.
-    // Built purely on the Android Platform SDK + Kotlin standard library.
+    // Minimal Media3 ExoPlayer + HLS for frame-accurate adaptive video+audio merging (144p..4K60)
+    // and smooth fMP4/TS HLS playback while keeping the signed APK ultra-small.
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
 }

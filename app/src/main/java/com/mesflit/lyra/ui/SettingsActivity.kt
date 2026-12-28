@@ -359,8 +359,8 @@ class SettingsActivity : BaseActivity() {
     }
 
     private fun showQualityPicker() {
-        val codes = arrayOf("auto", "1080p", "720p", "480p", "360p")
-        val labels = arrayOf("Auto (HLS / Best)", "1080p", "720p", "480p", "360p")
+        val codes = arrayOf("auto", "2160p", "1440p", "1080p", "720p", "480p", "360p")
+        val labels = arrayOf("Auto (Best)", "2160p (4K)", "1440p (2K)", "1080p", "720p", "480p", "360p")
         val idx = codes.indexOf(prefs.preferredQuality).coerceAtLeast(0)
         AlertDialog.Builder(this)
             .setTitle(R.string.pref_quality)

@@ -21,3 +21,17 @@
 -keep public class com.mesflit.lyra.ui.SettingsActivity
 -keep public class com.mesflit.lyra.ui.AboutActivity
 -keep public class com.mesflit.lyra.player.MediaPlaybackService
+
+# Keep @JavascriptInterface callbacks for offscreen BotGuard & EJS solver
+-keepattributes *Annotation*
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Media3 ExoPlayer reflection-safe rules
+-dontwarn androidx.media3.**
+-dontwarn com.google.common.**
+-dontwarn org.checkerframework.**
+-dontwarn com.google.errorprone.**
+-dontwarn javax.annotation.**
+

@@ -7,32 +7,52 @@ import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.SurfaceHolder
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.mesflit.lyra.LyraApp
 import com.mesflit.lyra.data.InnerTubeClient
 import com.mesflit.lyra.data.SponsorBlockClient
 import com.mesflit.lyra.data.StreamResolver
 import com.mesflit.lyra.data.WatchHistoryReporter
+import com.mesflit.lyra.data.YouTubeCryptoBridge
 import com.mesflit.lyra.model.MediaItem
 import com.mesflit.lyra.model.PlayerSnapshot
 import com.mesflit.lyra.model.ResolvedStreams
 import com.mesflit.lyra.model.SponsorSegment
+import com.mesflit.lyra.model.StreamFormat
 import com.mesflit.lyra.prefs.PrefsStore
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 100% Native Android MediaPlayer + SurfaceHolder playback engine (zero WebView, zero ExoPlayer).
- * Features exact per-stream User-Agent propagation, automatic multi-client failover on stream error,
- * HLS Video+Audio and pure-Audio AAC HLS playback, seamless background playback, SponsorBlock,
- * Sleep Timer, AudioFocus, and automatic YouTube / YouTube Music Radio queues.
+ * Native Android Media3 ExoPlayer + SurfaceHolder playback engine (zero WebView in UI).
+ * Supports:
+ * - Frame-accurate MergingMediaSource (adaptive video 144p..4K60 + original-language M4A/Opus audio)
+ * - Native HLS (HlsMediaSource) for both MPEG-TS and fMP4 playlists
+ * - Instant quality switching at the exact playback position
+ * - Smooth adaptive buffering, background playback, AudioFx Equalizer, SponsorBlock, Sleep Timer,
+ *   Watch/Music History sync, and automatic multi-client YouTube failover on HTTP 403/4xx errors.
  */
+@OptIn(UnstableApi::class)
 object NativeMediaPlayerEngine {
 
     interface Listener {
@@ -55,9 +75,9 @@ object NativeMediaPlayerEngine {
     private var focusRequest: AudioFocusRequest? = null
     private var noisyRegistered = false
 
-    private var mediaPlayer: MediaPlayer? = null
+    private var exoPlayer: ExoPlayer? = null
     private var currentHolder: SurfaceHolder? = null
-    private var attachedPlayer: MediaPlayer? = null
+    private var attachedPlayer: ExoPlayer? = null
     private var attachedHolder: SurfaceHolder? = null
     private var isPrepared = false
 
@@ -91,7 +111,6 @@ object NativeMediaPlayerEngine {
 
     private val queue = ArrayList<MediaItem>()
     private var queueIndex: Int = -1
-
     private val failedSources = HashSet<String>()
 
     @Volatile
@@ -120,34 +139,28 @@ object NativeMediaPlayerEngine {
             AudioManager.AUDIOFOCUS_LOSS,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pause()
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                try {
-                    mediaPlayer?.setVolume(0.25f, 0.25f)
-                } catch (_: Throwable) {
-                }
+                mainHandler.post { try { exoPlayer?.volume = 0.25f } catch (_: Throwable) {} }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                try {
-                    mediaPlayer?.setVolume(1f, 1f)
-                } catch (_: Throwable) {
-                }
+                mainHandler.post { try { exoPlayer?.volume = 1f } catch (_: Throwable) {} }
             }
         }
     }
 
     private val progressTicker = object : Runnable {
         override fun run() {
-            val mp = mediaPlayer
-            if (mp != null && isPrepared) {
+            val player = exoPlayer
+            if (player != null && isPrepared) {
                 try {
-                    val pos = mp.currentPosition.toLong().coerceAtLeast(0L)
-                    val mpDur = mp.duration.toLong()
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val pDur = player.duration
                     val fallbackDur = (resolvedStreams?.durationSec ?: 0L) * 1000L
                     val dur = when {
-                        mpDur > 0L -> mpDur
+                        pDur != C.TIME_UNSET && pDur > 0L -> pDur
                         fallbackDur > 0L -> fallbackDur
                         else -> snapshot.durationMs
                     }
-                    val playing = mp.isPlaying
+                    val playing = player.isPlaying
                     if (playing) {
                         checkSponsorBlock(pos)
                         val now = System.currentTimeMillis()
@@ -179,7 +192,7 @@ object NativeMediaPlayerEngine {
                     listeners.forEach { it.onSleepTimerChanged(0); it.onSleepTimerFinished() }
                 }
             }
-            if (mediaPlayer != null) {
+            if (exoPlayer != null) {
                 mainHandler.postDelayed(this, 500L)
             }
         }
@@ -191,6 +204,7 @@ object NativeMediaPlayerEngine {
         appContext = ctx
         prefs = (ctx as? LyraApp)?.prefs ?: PrefsStore(ctx)
         audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        YouTubeCryptoBridge.init(ctx)
         if (!noisyRegistered) {
             try {
                 val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
@@ -222,18 +236,17 @@ object NativeMediaPlayerEngine {
 
     fun attachSurface(holder: SurfaceHolder?) {
         currentHolder = holder
-        val mp = mediaPlayer ?: return
+        val player = exoPlayer ?: return
         try {
             if (holder != null && holder.surface?.isValid == true && !snapshot.isAudioOnly) {
-                if (attachedPlayer === mp && attachedHolder === holder) return
-                mp.setDisplay(holder)
-                mp.setScreenOnWhilePlaying(true)
-                attachedPlayer = mp
+                if (attachedPlayer === player && attachedHolder === holder) return
+                player.setVideoSurfaceHolder(holder)
+                attachedPlayer = player
                 attachedHolder = holder
             } else {
-                if (attachedPlayer === mp && attachedHolder == null) return
-                mp.setDisplay(null)
-                attachedPlayer = mp
+                if (attachedPlayer === player && attachedHolder == null) return
+                player.clearVideoSurfaceHolder(attachedHolder)
+                attachedPlayer = player
                 attachedHolder = null
             }
         } catch (_: Throwable) {
@@ -246,7 +259,7 @@ object NativeMediaPlayerEngine {
             attachedHolder = null
             attachedPlayer = null
             try {
-                mediaPlayer?.setDisplay(null)
+                exoPlayer?.clearVideoSurfaceHolder(holder)
             } catch (_: Throwable) {
             }
         }
@@ -287,7 +300,7 @@ object NativeMediaPlayerEngine {
         val audioOnly = forceAudioOnly ?: (item.isMusic || p.audioOnlyEnabled)
         flushWatchtimeAsync(isPlaying = false, isFinal = true)
         p.recordHistory(item)
-        failedSources.clear()
+        synchronized(failedSources) { failedSources.clear() }
         val resumeMs = if (!item.isMusic && !item.isShort) p.getResumePosition(item.videoId) else 0L
         startLoad(item, audioOnly, seekToMs = resumeMs, preferredQuality = p.preferredQuality, isFailover = false)
     }
@@ -303,7 +316,7 @@ object NativeMediaPlayerEngine {
         notifyQueueListeners()
         flushWatchtimeAsync(isPlaying = false, isFinal = true)
         p.recordHistory(target)
-        failedSources.clear()
+        synchronized(failedSources) { failedSources.clear() }
         val audioOnly = target.isMusic || p.audioOnlyEnabled
         val resumeMs = if (!target.isMusic && !target.isShort) p.getResumePosition(target.videoId) else 0L
         startLoad(target, audioOnly, seekToMs = resumeMs, preferredQuality = p.preferredQuality, isFailover = false)
@@ -337,20 +350,17 @@ object NativeMediaPlayerEngine {
     }
 
     fun togglePlayPause() {
-        val mp = mediaPlayer ?: return
+        val player = exoPlayer ?: return
         if (!isPrepared) return
-        try {
-            if (mp.isPlaying) pause() else play()
-        } catch (_: Throwable) {
-        }
+        if (player.isPlaying) pause() else play()
     }
 
     fun play() {
-        val mp = mediaPlayer ?: return
+        val player = exoPlayer ?: return
         if (!isPrepared) return
         try {
             requestAudioFocus()
-            mp.start()
+            player.playWhenReady = true
             applyPlaybackSpeed(snapshot.playbackSpeed)
             updateSnapshot(snapshot.copy(isPlaying = true), notifyService = true)
         } catch (_: Throwable) {
@@ -358,9 +368,9 @@ object NativeMediaPlayerEngine {
     }
 
     fun pause() {
-        val mp = mediaPlayer ?: return
+        val player = exoPlayer ?: return
         try {
-            if (mp.isPlaying) mp.pause()
+            player.playWhenReady = false
             abandonAudioFocus()
             snapshot.item?.let { item ->
                 if (!item.isMusic && !item.isShort) {
@@ -374,15 +384,11 @@ object NativeMediaPlayerEngine {
     }
 
     fun seekTo(positionMs: Long) {
-        val mp = mediaPlayer ?: return
+        val player = exoPlayer ?: return
         if (!isPrepared) return
         try {
             val clamped = positionMs.coerceIn(0L, snapshot.durationMs.coerceAtLeast(1L))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                mp.seekTo(clamped, MediaPlayer.SEEK_CLOSEST_SYNC)
-            } else {
-                mp.seekTo(clamped.toInt())
-            }
+            player.seekTo(clamped)
             updateSnapshot(snapshot.copy(positionMs = clamped), notifyService = true)
         } catch (_: Throwable) {
         }
@@ -400,7 +406,7 @@ object NativeMediaPlayerEngine {
     fun setLooping(loop: Boolean) {
         prefs?.loopPlaybackEnabled = loop
         try {
-            mediaPlayer?.isLooping = loop
+            exoPlayer?.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         } catch (_: Throwable) {
         }
         updateSnapshot(snapshot.copy(isLooping = loop), notifyService = false)
@@ -408,10 +414,13 @@ object NativeMediaPlayerEngine {
 
     fun setEqPreset(preset: String) {
         prefs?.eqPreset = preset
-        val mp = mediaPlayer
-        if (mp != null && isPrepared) {
+        val player = exoPlayer
+        if (player != null && isPrepared) {
             try {
-                AudioFxController.applyToSession(mp.audioSessionId, preset)
+                val sid = player.audioSessionId
+                if (sid != C.AUDIO_SESSION_ID_UNSET && sid > 0) {
+                    AudioFxController.applyToSession(sid, preset)
+                }
             } catch (_: Throwable) {
             }
         }
@@ -431,55 +440,26 @@ object NativeMediaPlayerEngine {
         updateSnapshot(snapshot.copy(isShuffled = next), notifyService = false)
     }
 
-    private fun resolvePlaybackUrl(format: com.mesflit.lyra.model.StreamFormat): String {
-        val m3u8 = format.hlsVariantM3u8
-        if (!m3u8.isNullOrBlank()) {
-            LocalHlsServer.hostPlaylist(m3u8)?.let { return it }
-        }
-        return format.url
-    }
-
     fun setAudioOnly(audioOnly: Boolean) {
         prefs?.audioOnlyEnabled = audioOnly
         val item = snapshot.item ?: return
         val streams = resolvedStreams ?: return
         val resumeMs = snapshot.positionMs
         val gen = loadGeneration.get()
-        if (audioOnly && streams.hlsAudioUrl.isNullOrBlank() && !streams.hlsUrl.isNullOrBlank()) {
-            ioExecutor.execute {
-                val enriched = StreamResolver.enrichHlsVariants(streams)
-                if (loadGeneration.get() != gen) return@execute
-                resolvedStreams = enriched
-                val fmt = enriched.pickBestAudio() ?: return@execute
-                val url = resolvePlaybackUrl(fmt)
-                mainHandler.post {
-                    if (loadGeneration.get() == gen) {
-                        prepareMediaPlayer(
-                            item = item,
-                            streamUrl = url,
-                            userAgent = fmt.userAgent.ifBlank { enriched.userAgent },
-                            qualityLabel = "Audio",
-                            audioOnly = true,
-                            seekToMs = resumeMs,
-                            gen = gen
-                        )
-                    }
-                }
-            }
-            return
-        }
-        val format = if (audioOnly) streams.pickBestAudio() else streams.pickBestVideo(prefs?.preferredQuality ?: "auto")
-        if (format != null) {
-            prepareMediaPlayer(
-                item = item,
-                streamUrl = resolvePlaybackUrl(format),
-                userAgent = format.userAgent.ifBlank { streams.userAgent },
-                qualityLabel = if (audioOnly) "Audio" else format.qualityLabel,
-                audioOnly = audioOnly,
-                seekToMs = resumeMs,
-                gen = gen
-            )
-        }
+        val chosen = if (audioOnly) {
+            streams.pickBestAudio()
+        } else {
+            streams.pickBestVideo(normalizeQuality(prefs?.preferredQuality ?: "auto"))
+        } ?: return
+
+        prepareExoPlayer(
+            item = item,
+            streams = streams,
+            primaryFormat = chosen,
+            audioOnly = audioOnly || chosen.isAudioOnly,
+            seekToMs = resumeMs,
+            gen = gen
+        )
     }
 
     fun setQuality(quality: String) {
@@ -494,36 +474,12 @@ object NativeMediaPlayerEngine {
         }
         prefs?.audioOnlyEnabled = false
         val gen = loadGeneration.get()
-        if (normQuality != "auto" && streams.videoFormats.isEmpty() && !streams.hlsUrl.isNullOrBlank()) {
-            ioExecutor.execute {
-                val enriched = StreamResolver.enrichHlsVariants(streams)
-                if (loadGeneration.get() != gen) return@execute
-                resolvedStreams = enriched
-                val fmt = enriched.pickBestVideo(normQuality) ?: return@execute
-                val url = resolvePlaybackUrl(fmt)
-                mainHandler.post {
-                    if (loadGeneration.get() == gen) {
-                        prepareMediaPlayer(
-                            item = item,
-                            streamUrl = url,
-                            userAgent = fmt.userAgent.ifBlank { enriched.userAgent },
-                            qualityLabel = fmt.qualityLabel,
-                            audioOnly = false,
-                            seekToMs = resumeMs,
-                            gen = gen
-                        )
-                    }
-                }
-            }
-            return
-        }
         val format = streams.pickBestVideo(normQuality) ?: return
-        prepareMediaPlayer(
+        prepareExoPlayer(
             item = item,
-            streamUrl = resolvePlaybackUrl(format),
-            userAgent = format.userAgent.ifBlank { streams.userAgent },
-            qualityLabel = format.qualityLabel,
-            audioOnly = false,
+            streams = streams,
+            primaryFormat = format,
+            audioOnly = format.isAudioOnly,
             seekToMs = resumeMs,
             gen = gen
         )
@@ -608,17 +564,14 @@ object NativeMediaPlayerEngine {
         )
 
         val skipCopy = synchronized(failedSources) { failedSources.toSet() }
-        // Fast-path: for Auto Video, start HLS immediately without waiting on master .m3u8 download!
-        val needHlsParseNow = audioOnly || !safeQuality.equals("auto", ignoreCase = true)
 
-        // 1. Resolve stream URLs natively with failover skip list
+        // 1. Resolve stream URLs natively with multi-client waterfall + proactive 403 probe
         ioExecutor.execute {
             val result = StreamResolver.resolve(
                 prefs = p,
                 videoId = item.videoId,
                 preferMusic = item.isMusic || audioOnly,
-                skipSources = skipCopy,
-                parseHlsNow = needHlsParseNow
+                skipSources = skipCopy
             )
             if (loadGeneration.get() != gen) return@execute
 
@@ -639,29 +592,16 @@ object NativeMediaPlayerEngine {
                     return@onSuccess
                 }
                 val effectiveAudioOnly = audioOnly || chosen.isAudioOnly
-                val qLabel = if (effectiveAudioOnly) "Audio" else chosen.qualityLabel
-                val effectiveUa = chosen.userAgent.ifBlank { streams.userAgent }
-                val effectiveUrl = resolvePlaybackUrl(chosen)
                 mainHandler.post {
                     if (loadGeneration.get() == gen) {
-                        prepareMediaPlayer(
+                        prepareExoPlayer(
                             item = enrichedItem,
-                            streamUrl = effectiveUrl,
-                            userAgent = effectiveUa,
-                            qualityLabel = qLabel,
+                            streams = streams,
+                            primaryFormat = chosen,
                             audioOnly = effectiveAudioOnly,
                             seekToMs = seekToMs,
                             gen = gen
                         )
-                    }
-                }
-                // Populate per-resolution HLS variants (1080p/720p/etc.) + pure AAC URI in parallel
-                if (!needHlsParseNow && !streams.hlsUrl.isNullOrBlank() && streams.videoFormats.isEmpty()) {
-                    ioExecutor.execute {
-                        val enriched = StreamResolver.enrichHlsVariants(streams)
-                        if (loadGeneration.get() == gen) {
-                            resolvedStreams = enriched
-                        }
                     }
                 }
             }.onFailure { err ->
@@ -743,7 +683,7 @@ object NativeMediaPlayerEngine {
         val canRetry = if (!currentSource.isNullOrBlank()) {
             synchronized(failedSources) {
                 failedSources.add(currentSource)
-                failedSources.size < 6
+                failedSources.size < 8
             }
         } else false
 
@@ -764,18 +704,20 @@ object NativeMediaPlayerEngine {
         }
     }
 
-    private fun prepareMediaPlayer(
+    private fun prepareExoPlayer(
         item: MediaItem,
-        streamUrl: String,
-        userAgent: String,
-        qualityLabel: String,
+        streams: ResolvedStreams,
+        primaryFormat: StreamFormat,
         audioOnly: Boolean,
         seekToMs: Long,
-        gen: Int
+        gen: Int,
+        alreadyTriedHlsFallback: Boolean = false
     ) {
+        val ctx = appContext ?: return
         releasePlayerInternal()
         isPrepared = false
         val p = prefs
+        val qualityLabel = if (audioOnly) "Audio" else primaryFormat.qualityLabel
 
         updateSnapshot(
             snapshot.copy(
@@ -788,206 +730,167 @@ object NativeMediaPlayerEngine {
             notifyService = true
         )
 
-        val mp = MediaPlayer()
-        mediaPlayer = mp
-
         try {
-            mp.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(if (audioOnly) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_MOVIE)
-                    .build()
-            )
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 15_000,
+                    /* maxBufferMs = */ 50_000,
+                    /* bufferForPlaybackMs = */ 1_200,
+                    /* bufferForPlaybackAfterRebufferMs = */ 2_500
+                )
+                .build()
+
+            val player = ExoPlayer.Builder(ctx)
+                .setLoadControl(loadControl)
+                .build()
+            exoPlayer = player
+
+            val ua = primaryFormat.userAgent.ifBlank { streams.userAgent }
+            val dsFactory = DefaultHttpDataSource.Factory()
+                .setUserAgent(ua.ifBlank { "Mozilla/5.0" })
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(10_000)
+                .setReadTimeoutMs(12_000)
+
+            val mediaSource: MediaSource = buildMediaSource(dsFactory, streams, primaryFormat, audioOnly)
 
             val holder = currentHolder
             if (!audioOnly && holder != null && holder.surface?.isValid == true) {
-                try {
-                    mp.setDisplay(holder)
-                    mp.setScreenOnWhilePlaying(true)
-                    attachedPlayer = mp
-                    attachedHolder = holder
-                } catch (_: Throwable) {
-                }
+                player.setVideoSurfaceHolder(holder)
+                attachedPlayer = player
+                attachedHolder = holder
             }
 
-            mp.setOnVideoSizeChangedListener { _, w, h ->
-                if (w > 0 && h > 0) {
-                    videoWidth = w
-                    videoHeight = h
-                    mainHandler.post {
-                        listeners.forEach { it.onVideoSizeChanged(w, h) }
-                    }
-                }
-            }
+            player.repeatMode = if (p?.loopPlaybackEnabled == true) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
 
-            mp.setOnPreparedListener { preparedMp ->
-                if (loadGeneration.get() != gen) {
-                    try {
-                        preparedMp.release()
-                    } catch (_: Throwable) {
+            player.addListener(object : Player.Listener {
+                override fun onVideoSizeChanged(size: VideoSize) {
+                    if (size.width > 0 && size.height > 0) {
+                        videoWidth = size.width
+                        videoHeight = size.height
+                        listeners.forEach { it.onVideoSizeChanged(size.width, size.height) }
                     }
-                    return@setOnPreparedListener
                 }
-                isPrepared = true
-                // Attach surface only if not already attached to this MediaPlayer & holder
-                val latestHolder = currentHolder
-                if (!audioOnly && latestHolder != null && latestHolder.surface?.isValid == true) {
-                    try {
-                        if (attachedPlayer !== preparedMp || attachedHolder !== latestHolder) {
-                            preparedMp.setDisplay(latestHolder)
-                            attachedPlayer = preparedMp
-                            attachedHolder = latestHolder
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (loadGeneration.get() != gen) return
+                    when (playbackState) {
+                        Player.STATE_BUFFERING -> {
+                            updateSnapshot(snapshot.copy(isBuffering = true), notifyService = false)
                         }
-                        preparedMp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-                        preparedMp.setScreenOnWhilePlaying(true)
-                    } catch (_: Throwable) {
-                    }
-                }
-                val pw = preparedMp.videoWidth
-                val ph = preparedMp.videoHeight
-                if (pw > 0 && ph > 0) {
-                    videoWidth = pw
-                    videoHeight = ph
-                    mainHandler.post {
-                        listeners.forEach { it.onVideoSizeChanged(pw, ph) }
-                    }
-                }
-                preparedMp.isLooping = p?.loopPlaybackEnabled ?: false
-                if (seekToMs > 0L) {
-                    try {
-                        preparedMp.seekTo(seekToMs.toInt())
-                    } catch (_: Throwable) {
-                    }
-                }
-                requestAudioFocus()
-                preparedMp.start()
-                applyPlaybackSpeed(p?.defaultPlaybackSpeed ?: 1.0f)
-                try {
-                    AudioFxController.applyToSession(preparedMp.audioSessionId, p?.eqPreset ?: AudioFxController.PRESET_FLAT)
-                } catch (_: Throwable) {
-                }
-
-                val mpDur = preparedMp.duration.toLong()
-                val dur = if (mpDur > 0L) mpDur else (resolvedStreams?.durationSec ?: 0L) * 1000L
-                updateSnapshot(
-                    snapshot.copy(
-                        item = item,
-                        isPlaying = true,
-                        isBuffering = false,
-                        isAudioOnly = audioOnly,
-                        durationMs = dur,
-                        positionMs = seekToMs,
-                        activeQuality = qualityLabel,
-                        errorMessage = null
-                    ),
-                    notifyService = true
-                )
-                // Report playback start to Google Watch/Music History (only if signed in & enabled)
-                if (playbackReportedVideoId != item.videoId) {
-                    playbackReportedVideoId = item.videoId
-                    currentCpn = WatchHistoryReporter.generateCpn()
-                    lastReportedWatchSec = seekToMs / 1000.0
-                    lastWatchtimePingMs = System.currentTimeMillis()
-                    val pbUrl = resolvedStreams?.playbackTrackingUrl.orEmpty()
-                    val cpnSnap = currentCpn
-                    val isMus = item.isMusic || audioOnly
-                    if (p != null && pbUrl.isNotBlank()) {
-                        ioExecutor.execute {
-                            WatchHistoryReporter.reportPlaybackStart(p, pbUrl, cpnSnap, isMus)
+                        Player.STATE_READY -> {
+                            val firstReady = !isPrepared
+                            isPrepared = true
+                            val pDur = player.duration
+                            val dur = if (pDur != C.TIME_UNSET && pDur > 0L) pDur else (streams.durationSec * 1000L)
+                            if (firstReady) {
+                                requestAudioFocus()
+                                applyPlaybackSpeed(p?.defaultPlaybackSpeed ?: 1.0f)
+                                try {
+                                    val sid = player.audioSessionId
+                                    if (sid != C.AUDIO_SESSION_ID_UNSET && sid > 0) {
+                                        AudioFxController.applyToSession(sid, p?.eqPreset ?: AudioFxController.PRESET_FLAT)
+                                    }
+                                } catch (_: Throwable) {
+                                }
+                                reportHistoryStart(item, streams, audioOnly, seekToMs)
+                                mainHandler.removeCallbacks(progressTicker)
+                                mainHandler.postDelayed(progressTicker, 500L)
+                                preResolveNextInQueue()
+                            }
+                            updateSnapshot(
+                                snapshot.copy(
+                                    item = item,
+                                    isPlaying = player.isPlaying || player.playWhenReady,
+                                    isBuffering = false,
+                                    isAudioOnly = audioOnly,
+                                    durationMs = dur,
+                                    positionMs = player.currentPosition.coerceAtLeast(0L),
+                                    activeQuality = qualityLabel,
+                                    errorMessage = null
+                                ),
+                                notifyService = true
+                            )
                         }
+                        Player.STATE_ENDED -> {
+                            snapshot.item?.let { doneItem ->
+                                if (!doneItem.isMusic && !doneItem.isShort) {
+                                    p?.saveResumePosition(doneItem.videoId, snapshot.durationMs, snapshot.durationMs)
+                                }
+                            }
+                            flushWatchtimeAsync(isPlaying = false, isFinal = true)
+                            if (sleepEndOfTrack) {
+                                sleepEndOfTrack = false
+                                updateSnapshot(snapshot.copy(isPlaying = false), notifyService = true)
+                                listeners.forEach { it.onSleepTimerChanged(0); it.onSleepTimerFinished() }
+                                return
+                            }
+                            if (!playNext()) {
+                                updateSnapshot(snapshot.copy(isPlaying = false), notifyService = true)
+                            }
+                        }
+                        else -> Unit
                     }
                 }
-                mainHandler.removeCallbacks(progressTicker)
-                mainHandler.postDelayed(progressTicker, 500L)
-                preResolveNextInQueue()
-            }
 
-            mp.setOnInfoListener { _, what, _ ->
-                when (what) {
-                    MediaPlayer.MEDIA_INFO_BUFFERING_START -> {
-                        updateSnapshot(snapshot.copy(isBuffering = true), notifyService = false)
-                    }
-                    MediaPlayer.MEDIA_INFO_BUFFERING_END -> {
-                        updateSnapshot(snapshot.copy(isBuffering = false), notifyService = false)
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (loadGeneration.get() != gen) return
+                    if (isPrepared) {
+                        updateSnapshot(snapshot.copy(isPlaying = isPlaying), notifyService = true)
                     }
                 }
-                false
-            }
 
-            mp.setOnCompletionListener {
-                if (loadGeneration.get() != gen) return@setOnCompletionListener
-                snapshot.item?.let { doneItem ->
-                    if (!doneItem.isMusic && !doneItem.isShort) {
-                        p?.saveResumePosition(doneItem.videoId, snapshot.durationMs, snapshot.durationMs)
+                override fun onPlayerError(error: PlaybackException) {
+                    if (loadGeneration.get() != gen) return
+                    isPrepared = false
+                    val httpCode = findHttpStatusCode(error)
+                    val reason = if (httpCode != null) {
+                        "${streams.sourceName}: HTTP $httpCode"
+                    } else {
+                        "${streams.sourceName}: ${error.errorCodeName}"
                     }
-                }
-                flushWatchtimeAsync(isPlaying = false, isFinal = true)
-                if (sleepEndOfTrack) {
-                    sleepEndOfTrack = false
-                    updateSnapshot(snapshot.copy(isPlaying = false), notifyService = true)
-                    listeners.forEach { it.onSleepTimerChanged(0); it.onSleepTimerFinished() }
-                    return@setOnCompletionListener
-                }
-                if (p?.loopPlaybackEnabled == true) {
-                    seekTo(0L)
-                    play()
-                } else if (!playNext()) {
-                    updateSnapshot(snapshot.copy(isPlaying = false), notifyService = true)
-                }
-            }
 
-            mp.setOnErrorListener { _, what, extra ->
-                if (loadGeneration.get() != gen) return@setOnErrorListener true
-                isPrepared = false
-                // If localhost single-quality HLS failed, fall back instantly to direct YouTube HTTPS HLS (Auto)
-                val directHls = resolvedStreams?.hlsUrl
-                if (!audioOnly && streamUrl.startsWith("http://127.0.0.1") && !directHls.isNullOrBlank()) {
-                    prepareMediaPlayer(
+                    // If adaptive merge failed with non-403 codec/source error and HLS exists on same client, try HLS first!
+                    val directHls = streams.hlsUrl
+                    if (!audioOnly && !primaryFormat.isHls && !alreadyTriedHlsFallback && !directHls.isNullOrBlank() && httpCode != 403) {
+                        val hlsFmt = StreamFormat(
+                            url = directHls,
+                            qualityLabel = "Auto",
+                            mimeType = "application/x-mpegURL",
+                            isHls = true,
+                            userAgent = streams.userAgent
+                        )
+                        prepareExoPlayer(
+                            item = item,
+                            streams = streams,
+                            primaryFormat = hlsFmt,
+                            audioOnly = false,
+                            seekToMs = player.currentPosition.coerceAtLeast(seekToMs),
+                            gen = gen,
+                            alreadyTriedHlsFallback = true
+                        )
+                        return
+                    }
+
+                    tryFailoverOrError(
                         item = item,
-                        streamUrl = directHls,
-                        userAgent = userAgent,
-                        qualityLabel = "Auto",
-                        audioOnly = false,
-                        seekToMs = seekToMs,
-                        gen = gen
+                        audioOnly = audioOnly,
+                        seekToMs = player.currentPosition.coerceAtLeast(seekToMs),
+                        preferredQuality = p?.preferredQuality ?: "auto",
+                        gen = gen,
+                        reason = reason
                     )
-                    return@setOnErrorListener true
                 }
-                // Otherwise failover to the next direct YouTube InnerTube client!
-                tryFailoverOrError(
-                    item = item,
-                    audioOnly = audioOnly,
-                    seekToMs = seekToMs,
-                    preferredQuality = p?.preferredQuality ?: "auto",
-                    gen = gen,
-                    reason = "Playback error ($what/$extra)"
-                )
-                true
-            }
+            })
 
-            val ctx = appContext
-            if (ctx != null && userAgent.isNotBlank()) {
-                val headers = mapOf("User-Agent" to userAgent)
-                mp.setDataSource(ctx, Uri.parse(streamUrl), headers)
-            } else {
-                mp.setDataSource(streamUrl)
+            player.setMediaSource(mediaSource)
+            if (seekToMs > 0L) {
+                player.seekTo(seekToMs)
             }
-            mp.prepareAsync()
+            player.playWhenReady = true
+            player.prepare()
         } catch (t: Throwable) {
             releasePlayerInternal()
-            val directHls = resolvedStreams?.hlsUrl
-            if (!audioOnly && streamUrl.startsWith("http://127.0.0.1") && !directHls.isNullOrBlank()) {
-                prepareMediaPlayer(
-                    item = item,
-                    streamUrl = directHls,
-                    userAgent = userAgent,
-                    qualityLabel = "Auto",
-                    audioOnly = false,
-                    seekToMs = seekToMs,
-                    gen = gen
-                )
-                return
-            }
             tryFailoverOrError(
                 item = item,
                 audioOnly = audioOnly,
@@ -996,6 +899,76 @@ object NativeMediaPlayerEngine {
                 gen = gen,
                 reason = t.message ?: "Failed to prepare stream"
             )
+        }
+    }
+
+    private fun buildMediaSource(
+        dsFactory: DefaultHttpDataSource.Factory,
+        streams: ResolvedStreams,
+        primary: StreamFormat,
+        audioOnly: Boolean
+    ): MediaSource {
+        if (audioOnly) {
+            val uri = Uri.parse(primary.url)
+            val mItem = androidx.media3.common.MediaItem.fromUri(uri)
+            return if (primary.isHls || primary.mimeType.contains("mpegURL", ignoreCase = true)) {
+                HlsMediaSource.Factory(dsFactory).createMediaSource(mItem)
+            } else {
+                ProgressiveMediaSource.Factory(dsFactory).createMediaSource(mItem)
+            }
+        }
+
+        if (primary.isHls || primary.mimeType.contains("mpegURL", ignoreCase = true)) {
+            return HlsMediaSource.Factory(dsFactory)
+                .createMediaSource(androidx.media3.common.MediaItem.fromUri(Uri.parse(primary.url)))
+        }
+
+        val videoSource = ProgressiveMediaSource.Factory(dsFactory)
+            .createMediaSource(androidx.media3.common.MediaItem.fromUri(Uri.parse(primary.url)))
+
+        if (primary.isVideoOnly) {
+            val audioFmt = streams.pickBestAudio()
+            if (audioFmt != null && !audioFmt.isHls) {
+                val audioSource = ProgressiveMediaSource.Factory(dsFactory)
+                    .createMediaSource(androidx.media3.common.MediaItem.fromUri(Uri.parse(audioFmt.url)))
+                return MergingMediaSource(
+                    /* adjustPeriodTimeOffsets = */ true,
+                    /* clipDurations = */ true,
+                    videoSource,
+                    audioSource
+                )
+            }
+        }
+        return videoSource
+    }
+
+    private fun findHttpStatusCode(err: Throwable?): Int? {
+        var cur: Throwable? = err
+        var depth = 0
+        while (cur != null && depth < 8) {
+            if (cur is HttpDataSource.InvalidResponseCodeException) {
+                return cur.responseCode
+            }
+            cur = cur.cause
+            depth++
+        }
+        return null
+    }
+
+    private fun reportHistoryStart(item: MediaItem, streams: ResolvedStreams, audioOnly: Boolean, seekToMs: Long) {
+        val p = prefs ?: return
+        if (playbackReportedVideoId == item.videoId) return
+        playbackReportedVideoId = item.videoId
+        currentCpn = WatchHistoryReporter.generateCpn()
+        lastReportedWatchSec = seekToMs / 1000.0
+        lastWatchtimePingMs = System.currentTimeMillis()
+        val pbUrl = streams.playbackTrackingUrl
+        val cpnSnap = currentCpn
+        val isMus = item.isMusic || audioOnly
+        if (pbUrl.isNotBlank()) {
+            ioExecutor.execute {
+                WatchHistoryReporter.reportPlaybackStart(p, pbUrl, cpnSnap, isMus)
+            }
         }
     }
 
@@ -1048,12 +1021,9 @@ object NativeMediaPlayerEngine {
     }
 
     private fun applyPlaybackSpeed(speed: Float) {
-        val mp = mediaPlayer ?: return
-        if (!isPrepared) return
+        val player = exoPlayer ?: return
         try {
-            val params = mp.playbackParams
-            params.speed = speed
-            mp.playbackParams = params
+            player.playbackParameters = PlaybackParameters(speed)
         } catch (_: Throwable) {
         }
     }
@@ -1063,19 +1033,13 @@ object NativeMediaPlayerEngine {
         attachedPlayer = null
         attachedHolder = null
         AudioFxController.release()
-        val mp = mediaPlayer
-        mediaPlayer = null
-        if (mp != null) {
+        val player = exoPlayer
+        exoPlayer = null
+        if (player != null) {
             try {
-                mp.setDisplay(null)
-            } catch (_: Throwable) {
-            }
-            try {
-                mp.stop()
-            } catch (_: Throwable) {
-            }
-            try {
-                mp.release()
+                player.clearVideoSurface()
+                player.stop()
+                player.release()
             } catch (_: Throwable) {
             }
         }

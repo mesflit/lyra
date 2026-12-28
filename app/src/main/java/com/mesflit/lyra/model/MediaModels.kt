@@ -65,7 +65,9 @@ data class StreamFormat(
     val mimeType: String,
     val bitrate: Int = 0,
     val height: Int = 0,
+    val fps: Int = 30,
     val isAudioOnly: Boolean = false,
+    val isVideoOnly: Boolean = false,
     val isHls: Boolean = false,
     val hlsVariantM3u8: String? = null,
     val userAgent: String = ""
@@ -96,16 +98,29 @@ data class ResolvedStreams(
     val watchtimeTrackingUrl: String = ""
 ) {
     fun pickBestVideo(preferredQuality: String): StreamFormat? {
-        if (preferredQuality == "auto" && !hlsUrl.isNullOrBlank()) {
-            return StreamFormat(
-                url = hlsUrl,
-                qualityLabel = "Auto",
-                mimeType = "application/x-mpegURL",
-                isAudioOnly = false,
-                isHls = true,
-                userAgent = userAgent
-            )
+        if (preferredQuality.equals("auto", ignoreCase = true)) {
+            // Prefer verified adaptive HD (1080p/720p) merged with original-language audio & PO Token!
+            if (videoFormats.isNotEmpty() && audioFormats.isNotEmpty()) {
+                val hdPref = videoFormats.firstOrNull { it.height == 1080 }
+                    ?: videoFormats.firstOrNull { it.height in 720..1080 }
+                    ?: videoFormats.firstOrNull { it.height <= 1080 }
+                    ?: videoFormats.firstOrNull()
+                if (hdPref != null) return hdPref
+            }
+            if (!hlsUrl.isNullOrBlank()) {
+                return StreamFormat(
+                    url = hlsUrl,
+                    qualityLabel = "Auto",
+                    mimeType = "application/x-mpegURL",
+                    isAudioOnly = false,
+                    isHls = true,
+                    userAgent = userAgent
+                )
+            }
+            val anyFmt = videoFormats.firstOrNull()
+            if (anyFmt != null) return anyFmt
         }
+
         val exact = videoFormats.firstOrNull {
             it.qualityLabel.equals(preferredQuality, ignoreCase = true) ||
                 it.qualityLabel.startsWith(preferredQuality, ignoreCase = true)
@@ -114,8 +129,14 @@ data class ResolvedStreams(
             if (baseTier != preferredQuality) {
                 videoFormats.firstOrNull { it.qualityLabel.startsWith(baseTier, ignoreCase = true) }
             } else null
+        } ?: run {
+            val targetP = preferredQuality.filter { it.isDigit() }.toIntOrNull()
+            if (targetP != null && targetP >= 144) {
+                videoFormats.firstOrNull { it.height <= targetP } ?: videoFormats.lastOrNull()
+            } else null
         }
         if (exact != null) return exact
+
         if (!hlsUrl.isNullOrBlank()) {
             return StreamFormat(
                 url = hlsUrl,
@@ -130,6 +151,10 @@ data class ResolvedStreams(
     }
 
     fun pickBestAudio(): StreamFormat? {
+        // Direct adaptive audio (M4A AAC or WebM Opus) plays instantaneously in ExoPlayer with frame-accurate sync!
+        val directM4a = audioFormats.firstOrNull { it.mimeType.contains("audio/mp4", ignoreCase = true) }
+        val directBest = directM4a ?: audioFormats.firstOrNull()
+        if (directBest != null) return directBest
         if (!hlsAudioUrl.isNullOrBlank()) {
             return StreamFormat(
                 url = hlsAudioUrl,
@@ -141,9 +166,6 @@ data class ResolvedStreams(
                 userAgent = userAgent
             )
         }
-        val directAudio = audioFormats.firstOrNull { it.mimeType.contains("audio/mp4", ignoreCase = true) }
-            ?: audioFormats.maxByOrNull { it.bitrate }
-        if (directAudio != null) return directAudio
         if (!hlsUrl.isNullOrBlank()) {
             return StreamFormat(
                 url = hlsUrl,
